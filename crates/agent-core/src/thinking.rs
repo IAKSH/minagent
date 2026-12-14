@@ -80,11 +80,19 @@ fn find_ci(haystack: &str, needle: &str) -> Option<usize> {
 
 /// Length of the longest suffix of `buffer` that is a prefix of `tag`
 /// (ASCII case-insensitive), so that a tag split across chunks is not emitted.
+///
+/// Only char boundaries are considered: slicing by raw byte length would panic
+/// when the buffer ends with a multi-byte character such as Chinese text.
 fn hold_suffix(buffer: &str, tag: &str) -> usize {
-    let max = buffer.len().min(tag.len().saturating_sub(1));
-    for length in (1..=max).rev() {
-        let suffix = &buffer[buffer.len() - length..];
-        if tag.to_ascii_lowercase().starts_with(&suffix.to_ascii_lowercase()) {
+    let tag = tag.to_ascii_lowercase();
+    let max = tag.len().saturating_sub(1);
+    for (start, _) in buffer.char_indices().rev() {
+        let length = buffer.len() - start;
+        if length > max {
+            break;
+        }
+        let suffix = &buffer[start..];
+        if tag.starts_with(&suffix.to_ascii_lowercase()) {
             return length;
         }
     }
@@ -136,6 +144,42 @@ mod tests {
         let (visible, reasoning) = splitter.push("ing>x</thinking>");
         assert_eq!(visible, "");
         assert_eq!(reasoning, "x");
+    }
+
+    #[test]
+    fn handles_multibyte_text() {
+        let mut splitter = ThinkingSplitter::new(true);
+        let (visible, reasoning) = splitter.push("你好，世界");
+        assert_eq!(visible, "你好，世界");
+        assert!(reasoning.is_empty());
+        let (visible, reasoning) = splitter.finish();
+        assert!(visible.is_empty());
+        assert!(reasoning.is_empty());
+    }
+
+    #[test]
+    fn holds_partial_tag_after_multibyte_text() {
+        let mut splitter = ThinkingSplitter::new(true);
+        let (visible, _) = splitter.push("你好<thi");
+        assert_eq!(visible, "你好");
+        let (visible, reasoning) = splitter.push("nking>思考</thinking>完成");
+        assert_eq!(visible, "完成");
+        assert_eq!(reasoning, "思考");
+    }
+
+    #[test]
+    fn handles_emoji_and_cjk_without_panic() {
+        let mut splitter = ThinkingSplitter::new(true);
+        let mut visible = String::new();
+        for chunk in ["🚀", "你好", "<think", "ing>想", "一想</thinking>", "好的"] {
+            let (value, reasoning) = splitter.push(chunk);
+            visible.push_str(&value);
+            assert!(reasoning.is_empty() || reasoning.contains('想') || reasoning.contains('一'));
+        }
+        let (tail, _) = splitter.finish();
+        visible.push_str(&tail);
+        assert!(visible.contains("🚀"));
+        assert!(visible.contains("好的"));
     }
 
     #[test]

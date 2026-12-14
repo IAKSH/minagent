@@ -435,7 +435,13 @@ pnpm build
 bash scripts/check-tauri-nodeps.sh   # 无 GTK/WebKit 开发包时的编译检查（不链接）
 ```
 
-MCP 客户端有 stdio 与 HTTP 两个端到端测试（内置 mock MCP 服务器）。
+MCP 客户端有 stdio 与 HTTP 两个端到端测试（内置 mock MCP 服务器）。可选地，用真实 OpenAI 兼容端点做一次流式回归：
+
+```bash
+MINAGENT_TEST_BASE_URL=http://localhost:8082/v1 \
+MINAGENT_TEST_API_KEY=... MINAGENT_TEST_MODEL=qwen4-35b-a3b-balanced \
+cargo run -p minagent-core --example live_smoke
+```
 
 Android debug APK 已在本地工具链验证：`dist-artifacts/minagent-android-debug.apk`（arm64-v8a / armeabi-v7a / x86 / x86_64，含 MCP 客户端）。
 
