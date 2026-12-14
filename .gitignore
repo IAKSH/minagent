@@ -1,0 +1,17 @@
+node_modules/
+dist/
+target/
+.cache/
+/tools/
+dist-artifacts/
+src-tauri/gen/
+src-tauri/target/
+.DS_Store
+*.log
+.env
+.env.*
+examples/plugins/*/target/
+examples/plugins/*/native/
+
+.cargo-home/
+.pnpm-store/
