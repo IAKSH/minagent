@@ -1,0 +1,26 @@
+[package]
+name = "minagent"
+version = "0.1.0"
+description = "MinAgent - a small local agent framework"
+authors = ["IAKSH <021askmenot@gmail.com>"]
+edition = "2021"
+
+[lib]
+name = "minagent_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.8.1", features = [] }
+
+[dependencies]
+tauri = { version = "2.13.1", features = [] }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+async-trait.workspace = true
+minagent-core = { path = "../crates/agent-core" }
+minagent-plugin-abi = { path = "../crates/plugin-abi" }
+minagent-plugin-host = { path = "../crates/plugin-host" }

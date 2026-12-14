@@ -1,0 +1,31 @@
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, RwLock};
+
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use minagent_core::{Config, SessionStore};
+
+use crate::paths::Paths;
+use crate::plugin_manager::PluginManager;
+
+pub struct RunHandle {
+    pub session_id: Uuid,
+    pub cancel: CancellationToken,
+    pub plugin_cancel: Arc<AtomicBool>,
+}
+
+pub struct AppState {
+    pub paths: Paths,
+    pub config: RwLock<Config>,
+    pub sessions: SessionStore,
+    pub plugins: Arc<PluginManager>,
+    pub run: Mutex<Option<RunHandle>>,
+}
+
+impl AppState {
+    pub fn running_session(&self) -> Option<Uuid> {
+        self.run.lock().ok().and_then(|run| run.as_ref().map(|handle| handle.session_id))
+    }
+}
+

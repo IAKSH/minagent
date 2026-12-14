@@ -1,0 +1,573 @@
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+
+use serde::Serialize;
+use serde_json::{json, Value};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use minagent_core::agent::{Agent, TurnInput, TurnSink};
+use minagent_core::config::Config;
+use minagent_core::llm::openai::OpenAiClient;
+use minagent_core::session::{Session, SessionView};
+use minagent_core::skills::{SkillInfo, SkillStore};
+use minagent_core::tools::{Tool, ToolRegistry};
+use minagent_core::{Error as CoreError, SessionStore};
+
+use crate::events;
+use crate::paths::Paths;
+use crate::plugin_manager::{PluginInfo, PluginManager, PluginUiState};
+use crate::state::{AppState, RunHandle};
+
+#[derive(Debug, Serialize)]
+pub struct ApiError {
+    pub code: String,
+    pub message: String,
+}
+
+impl ApiError {
+    fn new(code: &str, message: impl Into<String>) -> Self {
+        Self {
+            code: code.to_string(),
+            message: message.into(),
+        }
+    }
+
+    fn busy(session_id: Uuid) -> Self {
+        Self::new(
+            "busy",
+            format!("会话 {session_id} 正在运行，请等待或先停止"),
+        )
+    }
+}
+
+type ApiResult<T> = std::result::Result<T, ApiError>;
+
+impl From<CoreError> for ApiError {
+    fn from(error: CoreError) -> Self {
+        let code = match &error {
+            CoreError::Config(_) => "config",
+            CoreError::Canceled => "canceled",
+            CoreError::NotFound(_) => "not_found",
+            CoreError::Session(_) => "session",
+            CoreError::Tool(_) => "tool",
+            CoreError::Context(_) => "context",
+            _ => "core",
+        };
+        Self::new(code, error.to_string())
+    }
+}
+
+impl From<std::io::Error> for ApiError {
+    fn from(error: std::io::Error) -> Self {
+        Self::new("io", error.to_string())
+    }
+}
+
+#[derive(Serialize)]
+pub struct AppInfo {
+    version: String,
+    platform: String,
+    arch: String,
+    config_dir: String,
+    data_dir: String,
+    workspace: String,
+    skills_dir: String,
+    plugins_dir: String,
+}
+
+#[derive(Serialize)]
+pub struct RunStatus {
+    running: bool,
+    session_id: Option<String>,
+}
+
+fn parse_uuid(value: &str) -> ApiResult<Uuid> {
+    Uuid::parse_str(value).map_err(|_| ApiError::new("bad_request", "非法会话 ID"))
+}
+
+fn config_of(state: &AppState) -> Config {
+    state
+        .config
+        .read()
+        .map(|config| config.clone())
+        .unwrap_or_default()
+}
+
+fn ensure_idle(state: &AppState) -> ApiResult<()> {
+    if let Some(session_id) = state.running_session() {
+        return Err(ApiError::busy(session_id));
+    }
+    Ok(())
+}
+
+fn workspace_for(config: &Config, paths: &Paths) -> String {
+    config
+        .workspace
+        .as_deref()
+        .filter(|workspace| !workspace.trim().is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| paths.workspace.display().to_string())
+}
+
+fn build_skills(
+    paths: &Paths,
+    config: &Config,
+    plugins: &PluginManager,
+) -> ApiResult<SkillStore> {
+    SkillStore::load(
+        &paths.skills_dir,
+        &config.skills_disabled,
+        plugins.skill_files(),
+    )
+    .map_err(ApiError::from)
+}
+
+fn make_agent(
+    config: Config,
+    skills: &SkillStore,
+    tools: Vec<Arc<dyn Tool>>,
+) -> ApiResult<Agent> {
+    let client = OpenAiClient::new(&config.provider)?.with_api_key(config.api_key());
+    Ok(Agent::new(
+        config,
+        Arc::new(client),
+        ToolRegistry::new(tools),
+        skills.enabled(),
+    ))
+}
+
+fn combined_tools(
+    config: &Config,
+    skills: &SkillStore,
+    plugins: &PluginManager,
+) -> Vec<Arc<dyn Tool>> {
+    let mut tools = ToolRegistry::default_tools(config, &skills.enabled());
+    tools.extend(plugins.tools());
+    tools
+}
+
+fn view_for(
+    config: &Config,
+    skills: &SkillStore,
+    plugins: &PluginManager,
+    session: &Session,
+) -> ApiResult<SessionView> {
+    let tools = combined_tools(config, skills, plugins);
+    let agent = make_agent(config.clone(), skills, tools)?;
+    Ok(agent.session_view(session))
+}
+
+fn begin_run(app: &AppHandle, session_id: Uuid) -> ApiResult<CancellationToken> {
+    let state = app.state::<AppState>();
+    state.sessions.load(session_id)?;
+    let mut run = state
+        .run
+        .lock()
+        .map_err(|_| ApiError::new("state", "运行锁已中毒"))?;
+    if let Some(handle) = run.as_ref() {
+        return Err(ApiError::busy(handle.session_id));
+    }
+    let cancel = CancellationToken::new();
+    let plugin_cancel = state.plugins.cancel_flag();
+    plugin_cancel.store(false, Ordering::SeqCst);
+    *run = Some(RunHandle {
+        session_id,
+        cancel: cancel.clone(),
+        plugin_cancel,
+    });
+    Ok(cancel)
+}
+
+fn clear_run(app: &AppHandle) {
+    if let Ok(mut run) = app.state::<AppState>().run.lock() {
+        *run = None;
+    }
+}
+
+struct PreparedRun {
+    config: Config,
+    sessions: SessionStore,
+    skills: SkillStore,
+    tools: Vec<Arc<dyn Tool>>,
+}
+
+fn prepare_run(app: &AppHandle) -> ApiResult<PreparedRun> {
+    let state = app.state::<AppState>();
+    let config = config_of(&state);
+    config.validate_for_request()?;
+    let skills = build_skills(&state.paths, &config, &state.plugins)?;
+    let tools = combined_tools(&config, &skills, &state.plugins);
+    Ok(PreparedRun {
+        config,
+        sessions: state.sessions.clone(),
+        skills,
+        tools,
+    })
+}
+
+async fn execute_run(
+    app: AppHandle,
+    session_id: Uuid,
+    input: TurnInput,
+    cancel: CancellationToken,
+) -> ApiResult<()> {
+    let PreparedRun {
+        config,
+        sessions,
+        skills,
+        tools,
+    } = prepare_run(&app)?;
+    let agent = make_agent(config, &skills, tools)?;
+    let mut session = sessions.load(session_id)?;
+    let mut sink = {
+        let app_emit = app.clone();
+        let save_sessions = sessions.clone();
+        TurnSink::new(
+            move |event| events::emit(&app_emit, &event),
+            move |session| {
+                let _ = save_sessions.save(session);
+            },
+        )
+    };
+    let outcome = agent
+        .run_turn(&mut session, input, &mut sink, cancel)
+        .await?;
+    sessions.save(&session)?;
+    events::emit_value(
+        &app,
+        json!({
+            "type": "run_finished",
+            "ok": !outcome.canceled,
+            "canceled": outcome.canceled,
+            "error": Value::Null,
+        }),
+    );
+    Ok(())
+}
+
+async fn compact_run(app: AppHandle, session_id: Uuid, cancel: CancellationToken) -> ApiResult<bool> {
+    let PreparedRun {
+        config,
+        sessions,
+        skills,
+        tools,
+    } = prepare_run(&app)?;
+    let agent = make_agent(config, &skills, tools)?;
+    let mut session = sessions.load(session_id)?;
+    let mut sink = {
+        let app_emit = app.clone();
+        let save_sessions = sessions.clone();
+        TurnSink::new(
+            move |event| events::emit(&app_emit, &event),
+            move |session| {
+                let _ = save_sessions.save(session);
+            },
+        )
+    };
+    let compacted = agent
+        .compact(&mut session, true, &mut sink, cancel)
+        .await?;
+    sessions.save(&session)?;
+    events::emit_value(
+        &app,
+        json!({ "type": "turn_finished", "session": agent.session_view(&session) }),
+    );
+    Ok(compacted)
+}
+
+#[tauri::command]
+pub fn get_config(state: State<'_, AppState>) -> Config {
+    config_of(&state)
+}
+
+#[tauri::command]
+pub fn save_config(state: State<'_, AppState>, mut config: Config) -> ApiResult<Config> {
+    config.normalize();
+    config.save(&state.paths.config_file)?;
+    if let Ok(mut current) = state.config.write() {
+        *current = config.clone();
+    }
+    Ok(config)
+}
+
+#[tauri::command]
+pub async fn list_models(state: State<'_, AppState>) -> ApiResult<Vec<String>> {
+    let config = config_of(&state);
+    config.validate_for_request()?;
+    let client = OpenAiClient::new(&config.provider)?.with_api_key(config.api_key());
+    client.list_models().await.map_err(ApiError::from)
+}
+
+#[tauri::command]
+pub fn app_info(state: State<'_, AppState>) -> AppInfo {
+    let config = config_of(&state);
+    AppInfo {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        platform: std::env::consts::OS.to_string(),
+        arch: std::env::consts::ARCH.to_string(),
+        config_dir: state.paths.config_dir.display().to_string(),
+        data_dir: state.paths.data_dir.display().to_string(),
+        workspace: workspace_for(&config, &state.paths),
+        skills_dir: state.paths.skills_dir.display().to_string(),
+        plugins_dir: state.paths.plugins_dir.display().to_string(),
+    }
+}
+
+#[tauri::command]
+pub fn list_sessions(state: State<'_, AppState>) -> ApiResult<Vec<minagent_core::SessionSummary>> {
+    state.sessions.list().map_err(ApiError::from)
+}
+
+#[tauri::command]
+pub fn get_session(state: State<'_, AppState>, session_id: String) -> ApiResult<SessionView> {
+    let id = parse_uuid(&session_id)?;
+    let config = config_of(&state);
+    let skills = build_skills(&state.paths, &config, &state.plugins)?;
+    let session = state.sessions.load(id)?;
+    view_for(&config, &skills, &state.plugins, &session)
+}
+
+#[tauri::command]
+pub fn new_session(state: State<'_, AppState>) -> ApiResult<SessionView> {
+    let config = config_of(&state);
+    let workspace = workspace_for(&config, &state.paths);
+    let session = state.sessions.create(workspace)?;
+    let skills = build_skills(&state.paths, &config, &state.plugins)?;
+    view_for(&config, &skills, &state.plugins, &session)
+}
+
+#[tauri::command]
+pub fn rename_session(
+    state: State<'_, AppState>,
+    session_id: String,
+    title: String,
+) -> ApiResult<()> {
+    let id = parse_uuid(&session_id)?;
+    let mut session = state.sessions.load(id)?;
+    let title = title.trim();
+    session.title = if title.is_empty() {
+        "新会话".to_string()
+    } else {
+        title.chars().take(80).collect()
+    };
+    session.touch();
+    state.sessions.save(&session).map_err(ApiError::from)
+}
+
+#[tauri::command]
+pub fn delete_session(state: State<'_, AppState>, session_id: String) -> ApiResult<()> {
+    let id = parse_uuid(&session_id)?;
+    ensure_idle(&state)?;
+    state.sessions.delete(id).map_err(ApiError::from)
+}
+
+#[tauri::command]
+pub fn get_status(state: State<'_, AppState>) -> RunStatus {
+    let session_id = state.running_session();
+    RunStatus {
+        running: session_id.is_some(),
+        session_id: session_id.map(|id| id.to_string()),
+    }
+}
+
+#[tauri::command]
+pub async fn send_message(app: AppHandle, session_id: String, text: String) -> ApiResult<()> {
+    let id = parse_uuid(&session_id)?;
+    if text.trim().is_empty() {
+        return Err(ApiError::new("bad_request", "消息不能为空"));
+    }
+    {
+        let state = app.state::<AppState>();
+        config_of(&state).validate_for_request()?;
+    }
+    let cancel = begin_run(&app, id)?;
+    let app_for_task = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) = execute_run(app_for_task.clone(), id, TurnInput::message(text), cancel).await {
+            emit_run_error(&app_for_task, &error);
+        }
+        clear_run(&app_for_task);
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn retry_turn(app: AppHandle, session_id: String) -> ApiResult<()> {
+    let id = parse_uuid(&session_id)?;
+    {
+        let state = app.state::<AppState>();
+        config_of(&state).validate_for_request()?;
+    }
+    let cancel = begin_run(&app, id)?;
+    let app_for_task = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) = execute_run(app_for_task.clone(), id, TurnInput::retry(), cancel).await {
+            emit_run_error(&app_for_task, &error);
+        }
+        clear_run(&app_for_task);
+    });
+    Ok(())
+}
+
+fn emit_run_error(app: &AppHandle, error: &ApiError) {
+    let _ = app.emit(
+        events::CHANNEL,
+        json!({ "type": "notice", "level": "error", "message": error.message }),
+    );
+    let _ = app.emit(
+        events::CHANNEL,
+        json!({
+            "type": "run_finished",
+            "ok": false,
+            "canceled": error.code == "canceled",
+            "error": error.message,
+        }),
+    );
+}
+
+#[tauri::command]
+pub async fn cancel_turn(app: AppHandle) -> ApiResult<()> {
+    let state = app.state::<AppState>();
+    let run = state
+        .run
+        .lock()
+        .map_err(|_| ApiError::new("state", "运行锁已中毒"))?;
+    let Some(handle) = run.as_ref() else {
+        return Err(ApiError::new("not_running", "当前没有运行中的会话"));
+    };
+    handle.cancel.cancel();
+    handle.plugin_cancel.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn compact_session(app: AppHandle, session_id: String) -> ApiResult<bool> {
+    let id = parse_uuid(&session_id)?;
+    {
+        let state = app.state::<AppState>();
+        config_of(&state).validate_for_request()?;
+    }
+    let cancel = begin_run(&app, id)?;
+    let result = compact_run(app.clone(), id, cancel).await;
+    clear_run(&app);
+    result
+}
+
+#[tauri::command]
+pub fn list_skills(state: State<'_, AppState>) -> ApiResult<Vec<SkillInfo>> {
+    let config = config_of(&state);
+    let skills = build_skills(&state.paths, &config, &state.plugins)?;
+    Ok(skills.skills().iter().map(|skill| skill.info()).collect())
+}
+
+#[tauri::command]
+pub fn read_skill(state: State<'_, AppState>, name: String) -> ApiResult<String> {
+    let config = config_of(&state);
+    let skills = build_skills(&state.paths, &config, &state.plugins)?;
+    skills.read(&name).map_err(ApiError::from)
+}
+
+#[tauri::command]
+pub fn save_skill(
+    state: State<'_, AppState>,
+    name: String,
+    content: String,
+) -> ApiResult<Vec<SkillInfo>> {
+    let config = config_of(&state);
+    let mut skills = build_skills(&state.paths, &config, &state.plugins)?;
+    skills.save(&name, &content).map_err(ApiError::from)?;
+    Ok(skills.skills().iter().map(|skill| skill.info()).collect())
+}
+
+#[tauri::command]
+pub fn delete_skill(state: State<'_, AppState>, name: String) -> ApiResult<Vec<SkillInfo>> {
+    let config = config_of(&state);
+    let mut skills = build_skills(&state.paths, &config, &state.plugins)?;
+    skills.delete(&name).map_err(ApiError::from)?;
+    Ok(skills.skills().iter().map(|skill| skill.info()).collect())
+}
+
+#[tauri::command]
+pub fn set_skill_enabled(
+    state: State<'_, AppState>,
+    name: String,
+    enabled: bool,
+) -> ApiResult<Vec<SkillInfo>> {
+    let mut config = config_of(&state);
+    let mut skills = build_skills(&state.paths, &config, &state.plugins)?;
+    let disabled = skills.set_enabled(&name, enabled).map_err(ApiError::from)?;
+    config.skills_disabled = disabled;
+    config.save(&state.paths.config_file)?;
+    if let Ok(mut current) = state.config.write() {
+        *current = config;
+    };
+    Ok(skills.skills().iter().map(|skill| skill.info()).collect())
+}
+
+#[tauri::command]
+pub fn list_plugins(state: State<'_, AppState>) -> Vec<PluginInfo> {
+    state.plugins.list()
+}
+
+#[tauri::command]
+pub fn get_plugin_ui(state: State<'_, AppState>) -> std::collections::HashMap<String, PluginUiState> {
+    state.plugins.ui_snapshot()
+}
+
+#[tauri::command]
+pub fn read_plugin_ui_source(state: State<'_, AppState>, plugin_id: String) -> ApiResult<String> {
+    state
+        .plugins
+        .ui_source(&plugin_id)
+        .map_err(|error| ApiError::new("plugin", error))
+}
+
+#[tauri::command]
+pub async fn set_plugin_enabled(
+    app: AppHandle,
+    plugin_id: String,
+    enabled: bool,
+) -> ApiResult<Vec<PluginInfo>> {
+    {
+        let state = app.state::<AppState>();
+        ensure_idle(&state)?;
+        let mut config = config_of(&state);
+        if enabled {
+            config.plugins_disabled.retain(|id| id != &plugin_id);
+        } else if !config.plugins_disabled.contains(&plugin_id) {
+            config.plugins_disabled.push(plugin_id.clone());
+        }
+        config.normalize();
+        config.save(&state.paths.config_file)?;
+        if let Ok(mut current) = state.config.write() {
+            *current = config;
+        };
+    }
+    let plugins = app.state::<AppState>().plugins.clone();
+    plugins
+        .set_enabled(&plugin_id, enabled)
+        .await
+        .map_err(|error| ApiError::new("plugin", error))?;
+    Ok(plugins.list())
+}
+
+#[tauri::command]
+pub async fn plugin_action(
+    app: AppHandle,
+    plugin_id: String,
+    tool: String,
+    args: Value,
+) -> ApiResult<Value> {
+    {
+        let state = app.state::<AppState>();
+        ensure_idle(&state)?;
+    }
+    let plugins = app.state::<AppState>().plugins.clone();
+    plugins
+        .action(&plugin_id, &tool, args)
+        .await
+        .map_err(|error| ApiError::new("plugin", error))
+}
+

@@ -1,0 +1,76 @@
+mod commands;
+mod events;
+mod paths;
+mod plugin_manager;
+mod state;
+
+use std::sync::{Arc, Mutex, RwLock};
+
+use tauri::Manager;
+
+use minagent_core::{Config, SessionStore};
+
+use crate::paths::Paths;
+use crate::plugin_manager::PluginManager;
+use crate::state::AppState;
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let handle = app.handle().clone();
+            let config_file = handle
+                .path()
+                .app_config_dir()
+                .map(|dir| dir.join("config.json"))?;
+            let config = match Config::load(&config_file) {
+                Ok(config) => config,
+                Err(error) => {
+                    eprintln!("读取配置失败，使用默认配置: {error}");
+                    Config::default()
+                }
+            };
+            let paths = Paths::resolve(&handle, &config)?;
+            let sessions = SessionStore::new(&paths.sessions_dir)?;
+            let plugins = Arc::new(PluginManager::new(handle.clone(), paths.clone(), &config));
+            app.manage(AppState {
+                paths,
+                config: RwLock::new(config),
+                sessions,
+                plugins: plugins.clone(),
+                run: Mutex::new(None),
+            });
+            tauri::async_runtime::spawn(async move {
+                plugins.load_all().await;
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_config,
+            commands::save_config,
+            commands::list_models,
+            commands::app_info,
+            commands::list_sessions,
+            commands::get_session,
+            commands::new_session,
+            commands::rename_session,
+            commands::delete_session,
+            commands::send_message,
+            commands::retry_turn,
+            commands::cancel_turn,
+            commands::compact_session,
+            commands::get_status,
+            commands::list_skills,
+            commands::read_skill,
+            commands::save_skill,
+            commands::delete_skill,
+            commands::set_skill_enabled,
+            commands::list_plugins,
+            commands::get_plugin_ui,
+            commands::read_plugin_ui_source,
+            commands::set_plugin_enabled,
+            commands::plugin_action,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running MinAgent");
+}

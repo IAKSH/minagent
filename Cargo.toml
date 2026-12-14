@@ -5,6 +5,7 @@ members = [
   "crates/plugin-abi",
   "crates/plugin-sdk",
   "crates/plugin-host",
+  "src-tauri",
   "examples/plugins/native-hello",
 ]
 
