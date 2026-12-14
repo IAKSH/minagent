@@ -1,0 +1,293 @@
+use std::time::Duration;
+
+use futures_util::future::BoxFuture;
+use futures_util::stream::BoxStream;
+use futures_util::StreamExt;
+use serde_json::{json, Value};
+use tokio_util::sync::CancellationToken;
+
+use crate::config::ProviderConfig;
+use crate::error::{Error, Result};
+use crate::llm::sse::{parse_chunk, SseParser};
+use crate::llm::{ChatRequest, Completion, LlmClient, StreamEvent, ToolSpec, Usage};
+
+#[derive(Clone)]
+pub struct OpenAiClient {
+    http: reqwest::Client,
+    base_url: String,
+    api_key: String,
+}
+
+impl OpenAiClient {
+    pub fn new(config: &ProviderConfig) -> Result<Self> {
+        let http = reqwest::Client::builder()
+            .user_agent("MinAgent/0.1")
+            .connect_timeout(Duration::from_secs(30))
+            .timeout(Duration::from_secs(600))
+            .build()
+            .map_err(|error| Error::Config(format!("创建 HTTP 客户端失败: {error}")))?;
+        Ok(Self {
+            http,
+            base_url: config.base_url.trim_end_matches('/').to_string(),
+            api_key: config.api_key.trim().to_string(),
+        })
+    }
+
+    pub fn with_api_key(self, api_key: impl Into<String>) -> Self {
+        Self {
+            api_key: api_key.into(),
+            ..self
+        }
+    }
+
+    pub async fn list_models(&self) -> Result<Vec<String>> {
+        if self.api_key.is_empty() {
+            return Err(Error::Config("未配置 API Key".to_string()));
+        }
+        let response = self
+            .http
+            .get(format!("{}/models", self.base_url))
+            .bearer_auth(&self.api_key)
+            .send()
+            .await?;
+        if !response.status().is_success() {
+            let status = response.status().as_u16();
+            let body = response.text().await.unwrap_or_default();
+            return Err(Error::Api {
+                status,
+                message: truncate_chars(&body, 500),
+            });
+        }
+        let value: Value = response.json().await?;
+        let mut models: Vec<String> = value
+            .get("data")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.get("id").and_then(Value::as_str).map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        models.sort();
+        models.dedup();
+        Ok(models)
+    }
+
+    fn body(&self, request: &ChatRequest, stream: bool) -> Result<Value> {
+        let mut body = json!({
+            "model": request.model,
+            "messages": request.messages,
+            "temperature": request.temperature,
+            "stream": stream,
+        });
+        if request.max_tokens > 0 {
+            body["max_tokens"] = json!(request.max_tokens);
+        }
+        if !request.tools.is_empty() {
+            let tools: Vec<Value> = request
+                .tools
+                .iter()
+                .map(tool_json)
+                .collect();
+            body["tools"] = Value::Array(tools);
+            body["tool_choice"] = json!("auto");
+        }
+        if let Some(effort) = &request.reasoning_effort {
+            if !effort.trim().is_empty() {
+                body["reasoning_effort"] = json!(effort.trim());
+            }
+        }
+        if stream && request.include_usage {
+            body["stream_options"] = json!({ "include_usage": true });
+        }
+        if let Some(extra) = &request.extra_body {
+            if let Some(object) = extra.as_object() {
+                for (key, value) in object {
+                    body[key] = value.clone();
+                }
+            }
+        }
+        Ok(body)
+    }
+}
+
+fn tool_json(tool: &ToolSpec) -> Value {
+    json!({
+        "type": "function",
+        "function": {
+            "name": tool.name,
+            "description": tool.description,
+            "parameters": tool.parameters,
+        }
+    })
+}
+
+fn truncate_chars(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        text.to_string()
+    } else {
+        let mut truncated: String = text.chars().take(max).collect();
+        truncated.push('…');
+        truncated
+    }
+}
+
+fn parse_completion(value: &Value) -> Completion {
+    let message = value
+        .get("choices")
+        .and_then(Value::as_array)
+        .and_then(|choices| choices.first())
+        .and_then(|choice| choice.get("message"));
+    let content = message
+        .and_then(|message| message.get("content"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let usage = value.get("usage").and_then(|usage| {
+        if usage.is_null() {
+            return None;
+        }
+        Some(Usage {
+            prompt_tokens: usage.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(0) as u32,
+            completion_tokens: usage
+                .get("completion_tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as u32,
+            total_tokens: usage.get("total_tokens").and_then(Value::as_u64).unwrap_or(0) as u32,
+            reasoning_tokens: 0,
+        })
+    });
+    Completion { content, usage }
+}
+
+impl LlmClient for OpenAiClient {
+    fn stream(
+        &self,
+        request: ChatRequest,
+        cancel: CancellationToken,
+    ) -> BoxStream<'static, Result<StreamEvent>> {
+        let client = self.clone();
+        let body = match client.body(&request, true) {
+            Ok(body) => body,
+            Err(error) => return Box::pin(futures_util::stream::once(async move { Err(error) })),
+        };
+        Box::pin(async_stream::try_stream! {
+            if client.api_key.is_empty() {
+                Err(Error::Config("未配置 API Key，请在设置中填写".to_string()))?;
+            }
+            let response = client
+                .http
+                .post(format!("{}/chat/completions", client.base_url))
+                .bearer_auth(&client.api_key)
+                .json(&body)
+                .send()
+                .await?;
+            let status = response.status();
+            let mut bytes = response.bytes_stream();
+            if !status.is_success() {
+                let mut text = String::new();
+                while let Some(chunk) = bytes.next().await {
+                    let chunk = chunk?;
+                    text.push_str(&String::from_utf8_lossy(&chunk));
+                    if text.len() > 2000 {
+                        break;
+                    }
+                }
+                Err(Error::Api { status: status.as_u16(), message: truncate_chars(&text, 500) })?;
+            }
+            let mut parser = SseParser::new();
+            while let Some(chunk) = bytes.next().await {
+                if cancel.is_cancelled() {
+                    Err(Error::Canceled)?;
+                }
+                let chunk = chunk?;
+                for data in parser.push(&chunk) {
+                    if data.trim() == "[DONE]" {
+                        yield StreamEvent::Done;
+                        return;
+                    }
+                    for event in parse_chunk(&data)? {
+                        yield event;
+                    }
+                }
+            }
+        })
+    }
+
+    fn complete(&self, request: ChatRequest) -> BoxFuture<'static, Result<Completion>> {
+        let client = self.clone();
+        Box::pin(async move {
+            let body = client.body(&request, false)?;
+            if client.api_key.is_empty() {
+                return Err(Error::Config("未配置 API Key".to_string()));
+            }
+            let response = client
+                .http
+                .post(format!("{}/chat/completions", client.base_url))
+                .bearer_auth(&client.api_key)
+                .json(&body)
+                .send()
+                .await?;
+            if !response.status().is_success() {
+                let status = response.status().as_u16();
+                let text = response.text().await.unwrap_or_default();
+                return Err(Error::Api { status, message: truncate_chars(&text, 500) });
+            }
+            let value: Value = response.json().await?;
+            Ok(parse_completion(&value))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ProviderConfig;
+    use crate::llm::ApiMessage;
+
+    fn request(tools: Vec<ToolSpec>) -> ChatRequest {
+        ChatRequest {
+            model: "test-model".to_string(),
+            messages: vec![ApiMessage::user("hi")],
+            tools,
+            temperature: 0.2,
+            max_tokens: 100,
+            reasoning_effort: Some("low".to_string()),
+            extra_body: Some(json!({"enable_thinking": true})),
+            include_usage: true,
+        }
+    }
+
+    #[test]
+    fn builds_request_body() {
+        let client = OpenAiClient::new(&ProviderConfig::default()).unwrap();
+        let body = client
+            .body(
+                &request(vec![ToolSpec {
+                    name: "echo".to_string(),
+                    description: "echo".to_string(),
+                    parameters: json!({"type": "object"}),
+                }]),
+                true,
+            )
+            .unwrap();
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["stream_options"]["include_usage"], true);
+        assert_eq!(body["tools"][0]["function"]["name"], "echo");
+        assert_eq!(body["reasoning_effort"], "low");
+        assert_eq!(body["enable_thinking"], true);
+        assert_eq!(body["max_tokens"], 100);
+    }
+
+    #[test]
+    fn parses_non_stream_completion() {
+        let value = json!({
+            "choices": [{"message": {"content": "summary"}}],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}
+        });
+        let completion = parse_completion(&value);
+        assert_eq!(completion.content, "summary");
+        assert_eq!(completion.usage.unwrap().total_tokens, 5);
+    }
+}

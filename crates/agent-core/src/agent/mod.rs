@@ -1,0 +1,835 @@
+pub mod history;
+pub mod prompt;
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Instant;
+
+use futures_util::StreamExt;
+use serde::Serialize;
+use serde_json::{json, Value};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use crate::config::Config;
+use crate::context::{self, compress, estimate};
+use crate::error::{Error, Result};
+use crate::llm::{ChatRequest, LlmClient, StreamEvent};
+use crate::session::{CompactionRecord, Message, Session, SessionView, ToolCall};
+use crate::skills::Skill;
+use crate::thinking::ThinkingSplitter;
+use crate::tools::{ToolCtx, ToolRegistry};
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AgentEvent {
+    RunStarted { session_id: Uuid },
+    UserMessage { message: Message },
+    AssistantDelta { text: String },
+    ReasoningDelta { text: String },
+    AssistantMessage { message: Message },
+    ToolStarted { id: String, name: String, args: Value },
+    ToolFinished {
+        id: String,
+        name: String,
+        ok: bool,
+        output: String,
+        duration_ms: u64,
+    },
+    ContextCompacted { removed_messages: usize, summary_chars: usize },
+    Usage { prompt_tokens: u32, completion_tokens: u32, total_tokens: u32 },
+    Notice { level: String, message: String },
+    TurnFinished { session: SessionView },
+    RunFinished { ok: bool, canceled: bool, error: Option<String> },
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct TurnInput {
+    pub user_text: Option<String>,
+    pub retry: bool,
+}
+
+impl TurnInput {
+    pub fn message(text: impl Into<String>) -> Self {
+        Self {
+            user_text: Some(text.into()),
+            retry: false,
+        }
+    }
+
+    pub fn retry() -> Self {
+        Self {
+            user_text: None,
+            retry: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct RunOutcome {
+    pub canceled: bool,
+    pub iterations: usize,
+    pub error: Option<String>,
+}
+
+pub struct TurnSink {
+    emit_fn: Box<dyn FnMut(AgentEvent) + Send>,
+    persist_fn: Box<dyn FnMut(&Session) + Send>,
+}
+
+impl TurnSink {
+    pub fn new(
+        emit: impl FnMut(AgentEvent) + Send + 'static,
+        persist: impl FnMut(&Session) + Send + 'static,
+    ) -> Self {
+        Self {
+            emit_fn: Box::new(emit),
+            persist_fn: Box::new(persist),
+        }
+    }
+
+    pub fn emit(&mut self, event: AgentEvent) {
+        (self.emit_fn)(event);
+    }
+
+    pub fn persist(&mut self, session: &Session) {
+        (self.persist_fn)(session);
+    }
+}
+
+#[derive(Clone)]
+pub struct Agent {
+    pub config: Config,
+    pub llm: Arc<dyn LlmClient>,
+    pub tools: ToolRegistry,
+    pub skills: Vec<Skill>,
+}
+
+#[derive(Default)]
+struct ToolCallAccum {
+    id: String,
+    name: String,
+    arguments: String,
+}
+
+impl Agent {
+    pub fn new(
+        config: Config,
+        llm: Arc<dyn LlmClient>,
+        tools: ToolRegistry,
+        skills: Vec<Skill>,
+    ) -> Self {
+        Self {
+            config,
+            llm,
+            tools,
+            skills,
+        }
+    }
+
+    pub fn system_prompt(&self, session: &Session) -> String {
+        let catalog = self
+            .skills
+            .iter()
+            .filter(|skill| skill.enabled)
+            .map(|skill| format!("- {}: {}", skill.name, skill.description))
+            .collect::<Vec<_>>()
+            .join("\n");
+        prompt::build_system_prompt(&self.config, &session.workspace, &catalog)
+    }
+
+    pub fn session_view(&self, session: &Session) -> SessionView {
+        let system = self.system_prompt(session);
+        let context = context::stats_for(session, &self.config, &system, &self.tools.specs());
+        session.view(context)
+    }
+
+    fn tool_ctx(&self, workspace: &str, cancel: &CancellationToken) -> ToolCtx {
+        ToolCtx {
+            workspace: std::path::PathBuf::from(workspace),
+            cancel: cancel.clone(),
+            shell_timeout_secs: self.config.agent.shell_timeout_secs,
+            max_output_chars: self.config.agent.max_tool_output_chars,
+            skills: self.skills.clone(),
+        }
+    }
+
+    pub async fn run_turn(
+        &self,
+        session: &mut Session,
+        input: TurnInput,
+        sink: &mut TurnSink,
+        cancel: CancellationToken,
+    ) -> Result<RunOutcome> {
+        let mut outcome = RunOutcome::default();
+        sink.emit(AgentEvent::RunStarted {
+            session_id: session.id,
+        });
+
+        if input.retry {
+            session.retry_prepare()?;
+        } else if let Some(text) = input.user_text {
+            if text.trim().is_empty() {
+                return Err(Error::Config("消息不能为空".to_string()));
+            }
+            let message = session.append_user(text);
+            sink.persist(session);
+            sink.emit(AgentEvent::UserMessage { message });
+        } else {
+            return Err(Error::Config("缺少用户消息".to_string()));
+        }
+
+        let mut reached_max_iterations = false;
+        'turns: for iteration in 0..self.config.agent.max_iterations {
+            if cancel.is_cancelled() {
+                outcome.canceled = true;
+                break;
+            }
+            outcome.iterations = iteration + 1;
+            reached_max_iterations = outcome.iterations == self.config.agent.max_iterations;
+
+            if let Err(error) = self
+                .compact_if_needed(session, false, sink, &cancel)
+                .await
+            {
+                if matches!(error, Error::Canceled) {
+                    outcome.canceled = true;
+                    break;
+                }
+                sink.emit(AgentEvent::Notice {
+                    level: "warn".to_string(),
+                    message: format!("上下文压缩失败: {error}"),
+                });
+            }
+
+            let system = self.system_prompt(session);
+            let request = ChatRequest {
+                model: self.config.provider.model.clone(),
+                messages: history::build_messages(session, &system),
+                tools: self.tools.specs(),
+                temperature: self.config.provider.temperature,
+                max_tokens: self.config.provider.max_output_tokens,
+                reasoning_effort: self.config.provider.reasoning_effort.clone(),
+                extra_body: self.config.provider.extra_body.clone(),
+                include_usage: self.config.provider.include_usage,
+            };
+
+            session.stats.llm_calls += 1;
+            let mut stream = self.llm.stream(request, cancel.clone());
+            let mut text = String::new();
+            let mut reasoning = String::new();
+            let mut splitter = ThinkingSplitter::new(self.config.ui.thinking_tags);
+            let mut tool_calls: BTreeMap<usize, ToolCallAccum> = BTreeMap::new();
+            let mut stream_error: Option<Error> = None;
+
+            loop {
+                let item = tokio::select! {
+                    _ = cancel.cancelled() => {
+                        outcome.canceled = true;
+                        break;
+                    }
+                    item = stream.next() => item,
+                };
+                let Some(item) = item else { break };
+                match item {
+                    Err(Error::Canceled) => {
+                        outcome.canceled = true;
+                        break;
+                    }
+                    Err(error) => {
+                        stream_error = Some(error);
+                        break;
+                    }
+                    Ok(StreamEvent::Text(delta)) => {
+                        let (visible, thinking) = splitter.push(&delta);
+                        if !visible.is_empty() {
+                            text.push_str(&visible);
+                            sink.emit(AgentEvent::AssistantDelta { text: visible });
+                        }
+                        if !thinking.is_empty() {
+                            reasoning.push_str(&thinking);
+                            sink.emit(AgentEvent::ReasoningDelta { text: thinking });
+                        }
+                    }
+                    Ok(StreamEvent::Reasoning(delta)) => {
+                        reasoning.push_str(&delta);
+                        sink.emit(AgentEvent::ReasoningDelta { text: delta });
+                    }
+                    Ok(StreamEvent::ToolCallDelta {
+                        index,
+                        id,
+                        name,
+                        arguments,
+                    }) => {
+                        let accum = tool_calls.entry(index).or_default();
+                        if let Some(id) = id {
+                            accum.id = id;
+                        }
+                        if let Some(name) = name {
+                            accum.name = name;
+                        }
+                        if let Some(arguments) = arguments {
+                            accum.arguments.push_str(&arguments);
+                        }
+                    }
+                    Ok(StreamEvent::Usage(usage)) => {
+                        session.stats.prompt_tokens_total += usage.prompt_tokens as u64;
+                        session.stats.completion_tokens_total += usage.completion_tokens as u64;
+                        session.stats.last_prompt_tokens = Some(usage.prompt_tokens);
+                        session.stats.last_completion_tokens = Some(usage.completion_tokens);
+                        sink.emit(AgentEvent::Usage {
+                            prompt_tokens: usage.prompt_tokens,
+                            completion_tokens: usage.completion_tokens,
+                            total_tokens: usage.total_tokens,
+                        });
+                    }
+                    Ok(StreamEvent::Finish(_)) => {}
+                    Ok(StreamEvent::Done) => {}
+                }
+            }
+
+            let (visible_tail, reasoning_tail) = splitter.finish();
+            if !visible_tail.is_empty() {
+                text.push_str(&visible_tail);
+                sink.emit(AgentEvent::AssistantDelta {
+                    text: visible_tail,
+                });
+            }
+            if !reasoning_tail.is_empty() {
+                reasoning.push_str(&reasoning_tail);
+                sink.emit(AgentEvent::ReasoningDelta {
+                    text: reasoning_tail,
+                });
+            }
+
+            if let Some(error) = stream_error {
+                if !text.is_empty() {
+                    session.append_assistant(text, non_empty(reasoning), Vec::new());
+                }
+                sink.persist(session);
+                sink.emit(AgentEvent::Notice {
+                    level: "error".to_string(),
+                    message: error.to_string(),
+                });
+                sink.emit(AgentEvent::TurnFinished {
+                    session: self.session_view(session),
+                });
+                return Err(error);
+            }
+
+            if outcome.canceled {
+                if !text.is_empty() {
+                    session.append_assistant(text, non_empty(reasoning), Vec::new());
+                }
+                break;
+            }
+
+            let calls: Vec<ToolCall> = tool_calls
+                .into_iter()
+                .filter(|(_, accum)| !accum.name.is_empty())
+                .map(|(index, accum)| ToolCall {
+                    id: if accum.id.is_empty() {
+                        format!("call_{iteration}_{index}")
+                    } else {
+                        accum.id
+                    },
+                    name: accum.name,
+                    arguments: if accum.arguments.trim().is_empty() {
+                        "{}".to_string()
+                    } else {
+                        accum.arguments
+                    },
+                })
+                .collect();
+
+            let assistant = session.append_assistant(text, non_empty(reasoning), calls.clone());
+            sink.persist(session);
+            sink.emit(AgentEvent::AssistantMessage {
+                message: assistant,
+            });
+
+            if calls.is_empty() {
+                break 'turns;
+            }
+
+            for call in calls {
+                if cancel.is_cancelled() {
+                    outcome.canceled = true;
+                    break 'turns;
+                }
+                let args: Value = serde_json::from_str(&call.arguments)
+                    .unwrap_or_else(|_| json!({ "raw": call.arguments }));
+                sink.emit(AgentEvent::ToolStarted {
+                    id: call.id.clone(),
+                    name: call.name.clone(),
+                    args: args.clone(),
+                });
+                let started = Instant::now();
+                session.stats.tool_calls += 1;
+                let ctx = self.tool_ctx(&session.workspace, &cancel);
+                let output = self.tools.call(&call.name, args, &ctx).await;
+                let duration_ms = started.elapsed().as_millis() as u64;
+                session.append_tool(&call.id, output.content.clone());
+                sink.persist(session);
+                sink.emit(AgentEvent::ToolFinished {
+                    id: call.id.clone(),
+                    name: call.name.clone(),
+                    ok: !output.is_error,
+                    output: output.content,
+                    duration_ms,
+                });
+            }
+        }
+
+        if reached_max_iterations && !outcome.canceled {
+            sink.emit(AgentEvent::Notice {
+                level: "warn".to_string(),
+                message: format!("达到最大工具调用轮数（{}）", self.config.agent.max_iterations),
+            });
+        }
+
+        sink.persist(session);
+        sink.emit(AgentEvent::TurnFinished {
+            session: self.session_view(session),
+        });
+        Ok(outcome)
+    }
+
+    pub async fn compact(
+        &self,
+        session: &mut Session,
+        force: bool,
+        sink: &mut TurnSink,
+        cancel: CancellationToken,
+    ) -> Result<bool> {
+        self.compact_if_needed(session, force, sink, &cancel).await
+    }
+
+    async fn compact_if_needed(
+        &self,
+        session: &mut Session,
+        force: bool,
+        sink: &mut TurnSink,
+        cancel: &CancellationToken,
+    ) -> Result<bool> {
+        let mut compacted = false;
+        for attempt in 0..2 {
+            let system = self.system_prompt(session);
+            let specs = self.tools.specs();
+            let estimated = estimate::estimate_request(
+                &system,
+                session.summary.as_deref(),
+                &session.messages,
+                &specs,
+            );
+            let must_compact = if attempt == 0 && force {
+                true
+            } else {
+                compress::should_compact(estimated, &self.config)
+            };
+            if !must_compact {
+                break;
+            }
+            let Some(cut) = compress::pick_cut(
+                &session.messages,
+                self.config.context.keep_recent_messages,
+            ) else {
+                if !compacted {
+                    sink.emit(AgentEvent::Notice {
+                        level: "info".to_string(),
+                        message: "消息太少，无需压缩".to_string(),
+                    });
+                }
+                break;
+            };
+            let transcript = compress::transcript(
+                &session.messages[..cut],
+                session.summary.as_deref(),
+                3000,
+                60_000,
+            );
+            let request = compress::compression_request(&self.config, &transcript);
+            if cancel.is_cancelled() {
+                return Err(Error::Canceled);
+            }
+            let summary = match self.llm.complete(request).await {
+                Ok(completion) => {
+                    if let Some(usage) = completion.usage {
+                        session.stats.compaction_tokens +=
+                            usage.prompt_tokens as u64 + usage.completion_tokens as u64;
+                        session.stats.prompt_tokens_total += usage.prompt_tokens as u64;
+                        session.stats.completion_tokens_total += usage.completion_tokens as u64;
+                    }
+                    let content = completion.content.trim().to_string();
+                    if content.is_empty() {
+                        failure_summary(cut)
+                    } else {
+                        content
+                    }
+                }
+                Err(Error::Canceled) => return Err(Error::Canceled),
+                Err(error) => {
+                    sink.emit(AgentEvent::Notice {
+                        level: "warn".to_string(),
+                        message: format!("总结历史失败，使用占位摘要: {error}"),
+                    });
+                    failure_summary(cut)
+                }
+            };
+            let summary_chars = summary.chars().count();
+            session.summary = Some(summary);
+            session.messages.drain(..cut);
+            session.compactions.push(CompactionRecord {
+                at: chrono::Utc::now(),
+                removed_messages: cut,
+                summary_chars,
+            });
+            session.stats.compactions += 1;
+            session.touch();
+            compacted = true;
+            sink.persist(session);
+            sink.emit(AgentEvent::ContextCompacted {
+                removed_messages: cut,
+                summary_chars,
+            });
+        }
+        Ok(compacted)
+    }
+}
+
+fn failure_summary(removed: usize) -> String {
+    format!("（较早的 {removed} 条消息因总结失败被省略）")
+}
+
+fn non_empty(text: String) -> Option<String> {
+    if text.trim().is_empty() {
+        None
+    } else {
+        Some(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use futures_util::future::BoxFuture;
+    use futures_util::stream::{self, BoxStream};
+
+    use super::*;
+    use crate::llm::{Completion, ToolSpec};
+    use crate::tools::{Tool, ToolOutput};
+
+    enum MockStep {
+        Events(Vec<StreamEvent>),
+        Error,
+    }
+
+    #[derive(Clone, Default)]
+    struct MockLlm {
+        steps: Arc<Mutex<Vec<MockStep>>>,
+        summary: Arc<Mutex<String>>,
+    }
+
+    impl MockLlm {
+        fn new(steps: Vec<MockStep>) -> Self {
+            Self {
+                steps: Arc::new(Mutex::new(steps)),
+                summary: Arc::new(Mutex::new("总结后的历史".to_string())),
+            }
+        }
+    }
+
+    impl LlmClient for MockLlm {
+        fn stream(
+            &self,
+            _request: ChatRequest,
+            _cancel: CancellationToken,
+        ) -> BoxStream<'static, Result<StreamEvent>> {
+            let step = {
+                let mut steps = self.steps.lock().unwrap();
+                if steps.is_empty() {
+                    None
+                } else {
+                    Some(steps.remove(0))
+                }
+            };
+            match step {
+                Some(MockStep::Events(events)) => Box::pin(stream::iter(events.into_iter().map(Ok))),
+                Some(MockStep::Error) => Box::pin(stream::once(async {
+                    Err(Error::Api {
+                        status: 500,
+                        message: "mock failure".to_string(),
+                    })
+                })),
+                None => Box::pin(stream::iter(Vec::new())),
+            }
+        }
+
+        fn complete(&self, _request: ChatRequest) -> BoxFuture<'static, Result<Completion>> {
+            let summary = self.summary.lock().unwrap().clone();
+            Box::pin(async move {
+                Ok(Completion {
+                    content: summary,
+                    usage: None,
+                })
+            })
+        }
+    }
+
+    struct EchoTool;
+
+    #[async_trait::async_trait]
+    impl Tool for EchoTool {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec {
+                name: "echo".to_string(),
+                description: "echo".to_string(),
+                parameters: json!({"type": "object"}),
+            }
+        }
+
+        async fn call(&self, args: Value, _ctx: &ToolCtx) -> ToolOutput {
+            ToolOutput::ok(format!("echoed {args}"))
+        }
+    }
+
+    fn config() -> Config {
+        let mut config = Config::default();
+        config.provider.base_url = "http://localhost".to_string();
+        config.provider.model = "mock".to_string();
+        config
+    }
+
+    fn agent_with(llm: MockLlm, tools: Vec<Arc<dyn Tool>>) -> Agent {
+        Agent::new(config(), Arc::new(llm), ToolRegistry::new(tools), Vec::new())
+    }
+
+    fn sink() -> (TurnSink, Arc<Mutex<Vec<AgentEvent>>>) {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let events_clone = events.clone();
+        let sink = TurnSink::new(
+            move |event| events_clone.lock().unwrap().push(event),
+            |_| {},
+        );
+        (sink, events)
+    }
+
+    fn workspace() -> String {
+        std::env::temp_dir().to_string_lossy().to_string()
+    }
+
+    #[tokio::test]
+    async fn runs_plain_text_turn() {
+        let llm = MockLlm::new(vec![MockStep::Events(vec![
+            StreamEvent::Text("hello".to_string()),
+            StreamEvent::Usage(crate::llm::Usage {
+                prompt_tokens: 10,
+                completion_tokens: 2,
+                total_tokens: 12,
+                reasoning_tokens: 0,
+            }),
+            StreamEvent::Done,
+        ])]);
+        let mut agent = agent_with(llm, Vec::new());
+        let mut session = Session::new(workspace());
+        let (mut sink, events) = sink();
+        let outcome = agent
+            .run_turn(
+                &mut session,
+                TurnInput::message("hi"),
+                &mut sink,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!outcome.canceled);
+        assert_eq!(session.messages.len(), 2);
+        assert_eq!(session.messages[1].content, "hello");
+        assert_eq!(session.stats.prompt_tokens_total, 10);
+        assert_eq!(session.stats.last_completion_tokens, Some(2));
+        let events = events.lock().unwrap();
+        assert!(events
+            .iter()
+            .any(|event| matches!(event, AgentEvent::Usage { .. })));
+        assert!(events
+            .iter()
+            .any(|event| matches!(event, AgentEvent::TurnFinished { .. })));
+    }
+
+    #[tokio::test]
+    async fn executes_tool_calls() {
+        let llm = MockLlm::new(vec![
+            MockStep::Events(vec![
+                StreamEvent::ToolCallDelta {
+                    index: 0,
+                    id: Some("call_1".to_string()),
+                    name: Some("echo".to_string()),
+                    arguments: Some("{\"x\":1}".to_string()),
+                },
+                StreamEvent::Finish("tool_calls".to_string()),
+                StreamEvent::Done,
+            ]),
+            MockStep::Events(vec![
+                StreamEvent::Text("done".to_string()),
+                StreamEvent::Done,
+            ]),
+        ]);
+        let mut agent = agent_with(llm, vec![Arc::new(EchoTool)]);
+        let mut session = Session::new(workspace());
+        let (mut sink, events) = sink();
+        agent
+            .run_turn(
+                &mut session,
+                TurnInput::message("go"),
+                &mut sink,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(session.messages.len(), 4);
+        assert_eq!(session.messages[1].tool_calls.len(), 1);
+        assert_eq!(session.messages[2].tool_call_id.as_deref(), Some("call_1"));
+        assert!(session.messages[2].content.contains("echoed"));
+        let events = events.lock().unwrap();
+        assert!(events
+            .iter()
+            .any(|event| matches!(event, AgentEvent::ToolFinished { ok: true, .. })));
+    }
+
+    #[tokio::test]
+    async fn extracts_thinking_tags() {
+        let llm = MockLlm::new(vec![MockStep::Events(vec![
+            StreamEvent::Text("<thinking>secret</thinking>visible".to_string()),
+            StreamEvent::Done,
+        ])]);
+        let mut agent = agent_with(llm, Vec::new());
+        let mut session = Session::new(workspace());
+        let (mut sink, events) = sink();
+        agent
+            .run_turn(
+                &mut session,
+                TurnInput::message("hi"),
+                &mut sink,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(session.messages[1].content, "visible");
+        assert_eq!(session.messages[1].reasoning.as_deref(), Some("secret"));
+        assert!(events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| matches!(event, AgentEvent::ReasoningDelta { .. })));
+    }
+
+    #[tokio::test]
+    async fn handles_stream_errors_without_losing_partial_text() {
+        let llm = MockLlm::new(vec![MockStep::Error]);
+        let mut agent = agent_with(llm, Vec::new());
+        let mut session = Session::new(workspace());
+        let (mut sink, events) = sink();
+        let result = agent
+            .run_turn(
+                &mut session,
+                TurnInput::message("hi"),
+                &mut sink,
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(result.is_err());
+        assert_eq!(session.messages.len(), 1);
+        assert!(events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| matches!(event, AgentEvent::Notice { level, .. } if level == "error")));
+    }
+
+    #[tokio::test]
+    async fn cancellation_keeps_user_message() {
+        let llm = MockLlm::new(vec![MockStep::Events(vec![StreamEvent::Text("never".to_string())])]);
+        let mut agent = agent_with(llm, Vec::new());
+        let mut session = Session::new(workspace());
+        let (mut sink, _) = sink();
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let outcome = agent
+            .run_turn(&mut session, TurnInput::message("hi"), &mut sink, cancel)
+            .await
+            .unwrap();
+        assert!(outcome.canceled);
+        assert_eq!(session.messages.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn compacts_old_messages() {
+        let llm = MockLlm::new(Vec::new());
+        let mut agent = agent_with(llm, Vec::new());
+        agent.config.context.context_window = 1000;
+        agent.config.provider.max_output_tokens = 256;
+        agent.config.context.keep_recent_messages = 2;
+        let mut session = Session::new(workspace());
+        for index in 0..4 {
+            session.append_user(format!("user {index}"));
+            session.append_assistant(format!("assistant {index}"), None, Vec::new());
+        }
+        let (mut sink, events) = sink();
+        let compacted = agent
+            .compact(&mut session, true, &mut sink, CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(compacted);
+        assert!(session.messages.len() < 8);
+        assert_eq!(session.summary.as_deref(), Some("总结后的历史"));
+        assert_eq!(session.stats.compactions, 1);
+        assert!(events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| matches!(event, AgentEvent::ContextCompacted { .. })));
+    }
+
+    #[tokio::test]
+    async fn retry_does_not_duplicate_user_message() {
+        let llm = MockLlm::new(vec![MockStep::Events(vec![
+            StreamEvent::Text("first".to_string()),
+            StreamEvent::Done,
+        ])]);
+        let mut agent = agent_with(llm, Vec::new());
+        let mut session = Session::new(workspace());
+        let (mut sink, _) = sink();
+        agent
+            .run_turn(
+                &mut session,
+                TurnInput::message("hi"),
+                &mut sink,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let users = session
+            .messages
+            .iter()
+            .filter(|message| message.role == crate::session::Role::User)
+            .count();
+        assert_eq!(users, 1);
+        // retry with no further script yields an empty assistant message; the
+        // important assertion is that the user message is not duplicated.
+        let _ = agent
+            .run_turn(
+                &mut session,
+                TurnInput::retry(),
+                &mut sink,
+                CancellationToken::new(),
+            )
+            .await;
+        let users = session
+            .messages
+            .iter()
+            .filter(|message| message.role == crate::session::Role::User)
+            .count();
+        assert_eq!(users, 1);
+    }
+}
