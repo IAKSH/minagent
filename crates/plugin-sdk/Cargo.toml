@@ -1,0 +1,10 @@
+[package]
+name = "minagent-plugin-sdk"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+minagent-plugin-abi = { path = "../plugin-abi" }
+serde.workspace = true
+serde_json.workspace = true
+

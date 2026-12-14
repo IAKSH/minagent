@@ -1,0 +1,13 @@
+[package]
+name = "native-hello"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "native_hello"
+crate-type = ["cdylib"]
+
+[dependencies]
+minagent-plugin-sdk = { path = "../../../crates/plugin-sdk" }
+

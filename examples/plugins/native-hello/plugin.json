@@ -1,0 +1,43 @@
+{
+  "id": "native-hello",
+  "name": "原生插件示例",
+  "version": "0.1.0",
+  "description": "演示原生动态库、子线程/子进程、声明式 UI 与 ui.js",
+  "native": {
+    "library": "native_hello",
+    "dir": "native"
+  },
+  "tools": [
+    {
+      "name": "benchmark",
+      "description": "在插件子线程中运行 N 轮基准，实时推送进度与状态",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "rounds": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10,
+            "description": "轮数，默认 3"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "system_info",
+      "description": "在子进程中执行 uname -a（Windows 为 cmd /C ver）并返回输出",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    }
+  ],
+  "ui": {
+    "module": "index.js"
+  },
+  "skills": [],
+  "timeout_ms": 30000
+}
+

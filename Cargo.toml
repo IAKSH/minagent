@@ -1,6 +1,12 @@
 [workspace]
 resolver = "2"
-members = ["crates/agent-core"]
+members = [
+  "crates/agent-core",
+  "crates/plugin-abi",
+  "crates/plugin-sdk",
+  "crates/plugin-host",
+  "examples/plugins/native-hello",
+]
 
 [workspace.package]
 version = "0.1.0"
