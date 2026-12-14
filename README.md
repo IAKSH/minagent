@@ -38,6 +38,28 @@ pnpm tauri dev
 
 Debian/Ubuntu 对应包：`libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev`。
 
+### 预编译 Linux 测试包
+
+仓库生成的测试包（x86_64，动态链接系统 WebKitGTK/GTK）：
+
+```bash
+tar -xzf dist-artifacts/minagent-linux-x86_64.tar.gz
+cd minagent-linux-x86_64
+./run.sh
+```
+
+运行时需要 WebKitGTK/GTK 运行时库（Fedora：`webkit2gtk4.1 gtk3 libsoup3 javascriptcoregtk4.1 librsvg2 dbus-libs libxkbcommon`）。首次使用在设置里填写 API Key。更多说明见包内 `README.md`。
+
+![MinAgent Linux UI](docs/assets/linux-ui.png)
+
+该截图来自无桌面的容器：在 Xvfb + 软件渲染下实际启动并渲染，验证的是 UI 与启动链路；真实桌面上的 WebKit 行为仍需你本机验收。
+
+从源码重新打包（需要 GTK/WebKit 开发包，或本仓库的 `tools/sysroot`）：
+
+```bash
+bash scripts/package-linux.sh
+```
+
 ### Windows
 
 需要 Visual Studio Build Tools（C++ 桌面开发）、WebView2 运行时（Windows 10/11 通常自带）和 Rust MSVC 工具链：
@@ -417,7 +439,7 @@ MCP 客户端有 stdio 与 HTTP 两个端到端测试（内置 mock MCP 服务�
 
 Android debug APK 已在本地工具链验证：`dist-artifacts/minagent-android-debug.apk`（arm64-v8a / armeabi-v7a / x86 / x86_64，含 MCP 客户端）。
 
-本仓库在无 GUI 的容器中完成：core/插件单元测试、真实 dlopen 示例插件、前端类型检查与构建、Tauri 层 `cargo check`，并成功产出 Android debug APK（四种 ABI）。桌面实际运行需要在有 WebKit/GTK 开发包的机器上执行 `pnpm tauri dev`。
+本仓库在无 GUI 的容器中完成：core/插件/MCP 单元与端到端测试、真实 dlopen 示例插件、前端类型检查与构建、Tauri 层 `cargo check`，产出 Android debug APK（四种 ABI）与 Linux x86_64 测试包；Linux 二进制已在 Xvfb + 软件渲染下实际启动并截图（见上）。真实桌面/GPU 环境仍建议你本机验收。
 
 ## 已知限制 / 后续
 
