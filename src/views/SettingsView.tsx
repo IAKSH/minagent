@@ -1,0 +1,480 @@
+import { useEffect, useState } from "react";
+
+import SlotItems from "../components/SlotItems";
+import { api, errorMessage } from "../lib/ipc";
+import type { AgentController } from "../lib/useAgent";
+import type { PluginsController } from "../lib/usePlugins";
+import type { Config, View } from "../types";
+
+function clone<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+interface Props {
+  agent: AgentController;
+  plugins: PluginsController;
+  navigate: (view: View) => void;
+  onOpenSidebar: () => void;
+}
+
+export default function SettingsView({
+  agent,
+  plugins,
+  navigate,
+  onOpenSidebar,
+}: Props) {
+  const [draft, setDraft] = useState<Config | null>(null);
+  const [extraBody, setExtraBody] = useState("");
+  const [models, setModels] = useState<string[]>([]);
+  const [fetchingModels, setFetchingModels] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!agent.config) return;
+    setDraft(clone(agent.config));
+    setExtraBody(
+      agent.config.provider.extra_body
+        ? JSON.stringify(agent.config.provider.extra_body, null, 2)
+        : "",
+    );
+  }, [agent.config]);
+
+  const patch = (apply: (next: Config) => void) => {
+    setDraft((prev) => {
+      if (!prev) return prev;
+      const next = clone(prev);
+      apply(next);
+      return next;
+    });
+  };
+
+  const fetchModels = async () => {
+    setFetchingModels(true);
+    setError(null);
+    try {
+      setModels(await api.listModels());
+      setMessage("模型列表已更新");
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setFetchingModels(false);
+    }
+  };
+
+  const save = async () => {
+    if (!draft) return;
+    let extra: unknown = null;
+    if (extraBody.trim()) {
+      try {
+        extra = JSON.parse(extraBody);
+      } catch {
+        setError("extra_body 不是合法 JSON");
+        return;
+      }
+    }
+    const next: Config = {
+      ...draft,
+      provider: { ...draft.provider, extra_body: extra },
+    };
+    setSaving(true);
+    setError(null);
+    setMessage(null);
+    try {
+      await agent.saveConfig(next);
+      setMessage("配置已保存");
+      plugins.notify("配置已保存");
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const info = agent.appInfo;
+
+  return (
+    <section className="view settings-view">
+      <header className="view-header">
+        <button type="button" className="icon-btn menu-btn" onClick={onOpenSidebar}>
+          ☰
+        </button>
+        <div className="view-title">
+          <strong>设置</strong>
+          <small>Provider、上下文、Agent 与工作区</small>
+        </div>
+        <div className="view-actions">
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => {
+              if (agent.config) {
+                setDraft(clone(agent.config));
+                setExtraBody(
+                  agent.config.provider.extra_body
+                    ? JSON.stringify(agent.config.provider.extra_body, null, 2)
+                    : "",
+                );
+              }
+            }}
+            disabled={!agent.config}
+          >
+            重置
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() => {
+              save().catch(() => undefined);
+            }}
+            disabled={!draft || saving}
+          >
+            {saving ? "保存中…" : "保存"}
+          </button>
+        </div>
+      </header>
+
+      {error ? <div className="inline-error">{error}</div> : null}
+      {message ? <div className="inline-success">{message}</div> : null}
+
+      {draft ? (
+        <div className="settings-body">
+          <section className="settings-section">
+            <h3>Provider（OpenAI 兼容）</h3>
+            <label className="form-field">
+              <span>Base URL</span>
+              <input
+                value={draft.provider.base_url}
+                onChange={(event) =>
+                  patch((next) => {
+                    next.provider.base_url = event.target.value;
+                  })
+                }
+              />
+            </label>
+            <label className="form-field">
+              <span>API Key（明文保存在本机配置中）</span>
+              <input
+                type="password"
+                value={draft.provider.api_key}
+                placeholder="留空则读取 OPENAI_API_KEY 环境变量"
+                onChange={(event) =>
+                  patch((next) => {
+                    next.provider.api_key = event.target.value;
+                  })
+                }
+              />
+            </label>
+            <div className="form-row">
+              <label className="form-field grow">
+                <span>模型</span>
+                <input
+                  list="model-options"
+                  value={draft.provider.model}
+                  onChange={(event) =>
+                    patch((next) => {
+                      next.provider.model = event.target.value;
+                    })
+                  }
+                />
+                <datalist id="model-options">
+                  {models.map((model) => (
+                    <option key={model} value={model} />
+                  ))}
+                </datalist>
+              </label>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  fetchModels().catch(() => undefined);
+                }}
+                disabled={fetchingModels}
+              >
+                {fetchingModels ? "获取中…" : "获取模型"}
+              </button>
+            </div>
+            <div className="form-row">
+              <label className="form-field">
+                <span>temperature</span>
+                <input
+                  type="number"
+                  step="0.1"
+                  min="0"
+                  max="2"
+                  value={draft.provider.temperature}
+                  onChange={(event) =>
+                    patch((next) => {
+                      next.provider.temperature = Number(event.target.value);
+                    })
+                  }
+                />
+              </label>
+              <label className="form-field">
+                <span>max output tokens</span>
+                <input
+                  type="number"
+                  min="256"
+                  step="256"
+                  value={draft.provider.max_output_tokens}
+                  onChange={(event) =>
+                    patch((next) => {
+                      next.provider.max_output_tokens = Number(event.target.value);
+                    })
+                  }
+                />
+              </label>
+              <label className="form-field">
+                <span>reasoning_effort</span>
+                <select
+                  value={draft.provider.reasoning_effort ?? ""}
+                  onChange={(event) =>
+                    patch((next) => {
+                      next.provider.reasoning_effort = event.target.value || null;
+                    })
+                  }
+                >
+                  <option value="">默认</option>
+                  <option value="low">low</option>
+                  <option value="medium">medium</option>
+                  <option value="high">high</option>
+                </select>
+              </label>
+            </div>
+            <label className="checkbox-line">
+              <input
+                type="checkbox"
+                checked={draft.provider.include_usage}
+                onChange={(event) =>
+                  patch((next) => {
+                    next.provider.include_usage = event.target.checked;
+                  })
+                }
+              />
+              <span>请求 usage（stream_options.include_usage）</span>
+            </label>
+            <label className="form-field">
+              <span>extra_body（JSON，透传到请求体）</span>
+              <textarea
+                rows={4}
+                value={extraBody}
+                placeholder='例如 {"enable_thinking": true}'
+                onChange={(event) => setExtraBody(event.target.value)}
+              />
+            </label>
+          </section>
+
+          <section className="settings-section">
+            <h3>上下文</h3>
+            <div className="form-row">
+              <label className="form-field">
+                <span>context window</span>
+                <input
+                  type="number"
+                  min="1024"
+                  step="1024"
+                  value={draft.context.context_window}
+                  onChange={(event) =>
+                    patch((next) => {
+                      next.context.context_window = Number(event.target.value);
+                    })
+                  }
+                />
+              </label>
+              <label className="form-field">
+                <span>压缩阈值</span>
+                <input
+                  type="number"
+                  min="0.1"
+                  max="0.95"
+                  step="0.05"
+                  value={draft.context.compression_threshold}
+                  onChange={(event) =>
+                    patch((next) => {
+                      next.context.compression_threshold = Number(event.target.value);
+                    })
+                  }
+                />
+              </label>
+              <label className="form-field">
+                <span>保留最近消息数</span>
+                <input
+                  type="number"
+                  min="2"
+                  max="100"
+                  value={draft.context.keep_recent_messages}
+                  onChange={(event) =>
+                    patch((next) => {
+                      next.context.keep_recent_messages = Number(event.target.value);
+                    })
+                  }
+                />
+              </label>
+              <label className="form-field">
+                <span>摘要 max tokens</span>
+                <input
+                  type="number"
+                  min="128"
+                  step="128"
+                  value={draft.context.summary_max_tokens}
+                  onChange={(event) =>
+                    patch((next) => {
+                      next.context.summary_max_tokens = Number(event.target.value);
+                    })
+                  }
+                />
+              </label>
+            </div>
+          </section>
+
+          <section className="settings-section">
+            <h3>Agent</h3>
+            <div className="form-row">
+              <label className="form-field">
+                <span>最大工具轮数</span>
+                <input
+                  type="number"
+                  min="1"
+                  max="100"
+                  value={draft.agent.max_iterations}
+                  onChange={(event) =>
+                    patch((next) => {
+                      next.agent.max_iterations = Number(event.target.value);
+                    })
+                  }
+                />
+              </label>
+              <label className="form-field">
+                <span>工具输出上限（字符）</span>
+                <input
+                  type="number"
+                  min="1000"
+                  step="1000"
+                  value={draft.agent.max_tool_output_chars}
+                  onChange={(event) =>
+                    patch((next) => {
+                      next.agent.max_tool_output_chars = Number(event.target.value);
+                    })
+                  }
+                />
+              </label>
+              <label className="form-field">
+                <span>命令超时（秒）</span>
+                <input
+                  type="number"
+                  min="1"
+                  max="3600"
+                  value={draft.agent.shell_timeout_secs}
+                  onChange={(event) =>
+                    patch((next) => {
+                      next.agent.shell_timeout_secs = Number(event.target.value);
+                    })
+                  }
+                />
+              </label>
+              <label className="form-field">
+                <span>插件超时（毫秒）</span>
+                <input
+                  type="number"
+                  min="1000"
+                  step="1000"
+                  value={draft.agent.plugin_timeout_ms}
+                  onChange={(event) =>
+                    patch((next) => {
+                      next.agent.plugin_timeout_ms = Number(event.target.value);
+                    })
+                  }
+                />
+              </label>
+            </div>
+            <label className="checkbox-line">
+              <input
+                type="checkbox"
+                checked={draft.ui.show_reasoning}
+                onChange={(event) =>
+                  patch((next) => {
+                    next.ui.show_reasoning = event.target.checked;
+                  })
+                }
+              />
+              <span>显示思考过程</span>
+            </label>
+            <label className="checkbox-line">
+              <input
+                type="checkbox"
+                checked={draft.ui.thinking_tags}
+                onChange={(event) =>
+                  patch((next) => {
+                    next.ui.thinking_tags = event.target.checked;
+                  })
+                }
+              />
+              <span>解析 &lt;thinking&gt; 标签</span>
+            </label>
+          </section>
+
+          <section className="settings-section">
+            <h3>工作区</h3>
+            <label className="form-field">
+              <span>路径（留空使用应用默认工作区）</span>
+              <input
+                value={draft.workspace ?? ""}
+                placeholder={info?.workspace ?? ""}
+                onChange={(event) =>
+                  patch((next) => {
+                    next.workspace = event.target.value || null;
+                  })
+                }
+              />
+            </label>
+            <div className="hint">
+              修改工作区只影响新会话；已有会话保留创建时的工作区。
+            </div>
+          </section>
+
+          <section className="settings-section">
+            <h3>应用信息</h3>
+            {info ? (
+              <dl className="info-grid">
+                <div>
+                  <dt>版本</dt>
+                  <dd>
+                    {info.version} ({info.platform}/{info.arch})
+                  </dd>
+                </div>
+                <div>
+                  <dt>配置目录</dt>
+                  <dd>{info.config_dir}</dd>
+                </div>
+                <div>
+                  <dt>数据目录</dt>
+                  <dd>{info.data_dir}</dd>
+                </div>
+                <div>
+                  <dt>技能目录</dt>
+                  <dd>{info.skills_dir}</dd>
+                </div>
+                <div>
+                  <dt>插件目录</dt>
+                  <dd>{info.plugins_dir}</dd>
+                </div>
+                <div>
+                  <dt>默认工作区</dt>
+                  <dd>{info.workspace}</dd>
+                </div>
+              </dl>
+            ) : (
+              <div className="empty-hint">加载中…</div>
+            )}
+          </section>
+
+          <SlotItems slot="settings_sections" plugins={plugins} navigate={navigate} />
+        </div>
+      ) : (
+        <div className="empty-hint">加载配置中…</div>
+      )}
+    </section>
+  );
+}
+

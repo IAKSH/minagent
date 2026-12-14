@@ -1,0 +1,260 @@
+export type Role = "user" | "assistant" | "tool";
+
+export interface ToolCall {
+  id: string;
+  name: string;
+  arguments: string;
+}
+
+export interface Message {
+  id: string;
+  role: Role;
+  content: string;
+  reasoning?: string | null;
+  tool_calls?: ToolCall[];
+  tool_call_id?: string | null;
+  created_at: string;
+}
+
+export interface SessionStats {
+  llm_calls: number;
+  tool_calls: number;
+  compactions: number;
+  prompt_tokens_total: number;
+  completion_tokens_total: number;
+  last_prompt_tokens?: number | null;
+  last_completion_tokens?: number | null;
+  compaction_tokens: number;
+}
+
+export interface CompactionRecord {
+  at: string;
+  removed_messages: number;
+  summary_chars: number;
+}
+
+export interface Session {
+  id: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+  workspace: string;
+  messages: Message[];
+  summary?: string | null;
+  compactions: CompactionRecord[];
+  stats: SessionStats;
+}
+
+export interface ContextStats {
+  estimated_tokens: number;
+  context_window: number;
+  threshold_tokens: number;
+  usage_ratio: number;
+  message_count: number;
+  summary_tokens: number;
+  tool_count: number;
+  prompt_tokens_total: number;
+  completion_tokens_total: number;
+  last_prompt_tokens?: number | null;
+  last_completion_tokens?: number | null;
+  llm_calls: number;
+  tool_calls: number;
+  compactions: number;
+  compaction_tokens: number;
+}
+
+export interface SessionView extends Session {
+  context: ContextStats;
+}
+
+export interface SessionSummary {
+  id: string;
+  title: string;
+  updated_at: string;
+  message_count: number;
+}
+
+export interface ProviderConfig {
+  base_url: string;
+  api_key: string;
+  model: string;
+  temperature: number;
+  max_output_tokens: number;
+  reasoning_effort: string | null;
+  extra_body: unknown;
+  include_usage: boolean;
+}
+
+export interface ContextConfig {
+  context_window: number;
+  compression_threshold: number;
+  keep_recent_messages: number;
+  summary_max_tokens: number;
+}
+
+export interface AgentConfig {
+  max_iterations: number;
+  max_tool_output_chars: number;
+  shell_timeout_secs: number;
+  plugin_timeout_ms: number;
+}
+
+export interface UiConfig {
+  show_reasoning: boolean;
+  thinking_tags: boolean;
+}
+
+export interface Config {
+  version: number;
+  provider: ProviderConfig;
+  context: ContextConfig;
+  agent: AgentConfig;
+  ui: UiConfig;
+  skills_disabled: string[];
+  plugins_disabled: string[];
+  workspace: string | null;
+}
+
+export interface AppInfo {
+  version: string;
+  platform: string;
+  arch: string;
+  config_dir: string;
+  data_dir: string;
+  workspace: string;
+  skills_dir: string;
+  plugins_dir: string;
+}
+
+export interface RunStatus {
+  running: boolean;
+  session_id: string | null;
+}
+
+export type SkillSource =
+  | { kind: "builtin" }
+  | { kind: "user" }
+  | { kind: "plugin"; id: string };
+
+export interface SkillInfo {
+  name: string;
+  description: string;
+  source: SkillSource;
+  enabled: boolean;
+  chars: number;
+}
+
+export type PluginStatus = "ready" | "disabled" | "error" | "loading" | "unavailable";
+
+export interface PluginToolDecl {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+}
+
+export interface PluginInfo {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  status: PluginStatus;
+  error: string | null;
+  ui_module: string | null;
+  tools: PluginToolDecl[];
+  skills: string[];
+  disabled: boolean;
+}
+
+export interface TableColumn {
+  key: string;
+  label: string;
+}
+
+export interface FormField {
+  name: string;
+  label: string;
+  kind: "text" | "textarea" | "number" | "select" | "checkbox";
+  placeholder?: string | null;
+  options?: { value: string; label: string }[];
+  value?: string | null;
+}
+
+export interface FormSubmit {
+  label: string;
+  tool: string;
+  args?: unknown;
+}
+
+export type Widget =
+  | { type: "text"; text: string }
+  | { type: "markdown"; markdown: string }
+  | { type: "table"; columns: TableColumn[]; rows: Record<string, unknown>[] }
+  | { type: "list"; items: { title: string; subtitle?: string | null; badge?: string | null }[] }
+  | { type: "kv"; items: { k: string; v: string }[] }
+  | { type: "form"; fields: FormField[]; submit: FormSubmit }
+  | {
+      type: "button";
+      label: string;
+      tool?: string | null;
+      args?: unknown;
+      page?: string | null;
+    }
+  | { type: "progress"; value: number; label?: string | null };
+
+export interface PageSpec {
+  id: string;
+  title: string;
+  widgets: Widget[];
+}
+
+export interface SlotItem {
+  id: string;
+  label: string;
+  tool?: string | null;
+  args?: unknown;
+  page?: string | null;
+  order?: number;
+}
+
+export interface PluginUiState {
+  pages: PageSpec[];
+  slots: Record<string, SlotItem[]>;
+  status?: string | null;
+}
+
+export type AgentEvent =
+  | { type: "run_started"; session_id: string }
+  | { type: "user_message"; message: Message }
+  | { type: "assistant_delta"; text: string }
+  | { type: "reasoning_delta"; text: string }
+  | { type: "assistant_message"; message: Message }
+  | { type: "tool_started"; id: string; name: string; args: unknown }
+  | {
+      type: "tool_finished";
+      id: string;
+      name: string;
+      ok: boolean;
+      output: string;
+      duration_ms: number;
+    }
+  | { type: "context_compacted"; removed_messages: number; summary_chars: number }
+  | { type: "usage"; prompt_tokens: number; completion_tokens: number; total_tokens: number }
+  | { type: "notice"; level: "info" | "warn" | "error"; message: string }
+  | { type: "turn_finished"; session: SessionView }
+  | { type: "run_finished"; ok: boolean; canceled: boolean; error?: string | null }
+  | { type: "plugin_ui_changed"; plugin_id: string; state: PluginUiState }
+  | { type: "plugin_status_changed"; plugin_id: string; status: PluginStatus; error?: string | null }
+  | { type: "plugin_notice"; plugin_id: string; level: string; message: string };
+
+export type View =
+  | { kind: "chat" }
+  | { kind: "skills" }
+  | { kind: "plugins" }
+  | { kind: "settings" }
+  | { kind: "plugin"; pluginId: string; pageId: string; js: boolean };
+
+export interface ToastMessage {
+  level: string;
+  message: string;
+}
+

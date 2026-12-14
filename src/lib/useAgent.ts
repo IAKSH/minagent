@@ -1,0 +1,414 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+import type {
+  AppInfo,
+  Config,
+  Message,
+  SessionView,
+  SessionSummary,
+  ToastMessage,
+} from "../types";
+import { api, errorMessage, listenAgentEvents } from "./ipc";
+
+export interface LiveTool {
+  id: string;
+  name: string;
+  args: unknown;
+  running: boolean;
+  ok?: boolean;
+  output?: string;
+}
+
+export interface AgentController {
+  config: Config | null;
+  appInfo: AppInfo | null;
+  sessions: SessionSummary[];
+  session: SessionView | null;
+  busy: boolean;
+  streamingText: string;
+  streamingReasoning: string;
+  liveTools: LiveTool[];
+  error: string | null;
+  notice: ToastMessage | null;
+  statsOpen: boolean;
+  setStatsOpen: (open: boolean) => void;
+  send: (text: string) => Promise<void>;
+  stop: () => Promise<void>;
+  retry: () => Promise<void>;
+  compact: () => Promise<void>;
+  newSession: () => Promise<void>;
+  selectSession: (id: string) => Promise<void>;
+  deleteSession: (id: string) => Promise<void>;
+  renameSession: (id: string, title: string) => Promise<void>;
+  refreshConfig: () => Promise<void>;
+  saveConfig: (config: Config) => Promise<Config>;
+  refreshSessions: () => Promise<void>;
+  clearError: () => void;
+}
+
+export function useAgent(): AgentController {
+  const [config, setConfig] = useState<Config | null>(null);
+  const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
+  const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const [session, setSession] = useState<SessionView | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [streamingText, setStreamingText] = useState("");
+  const [streamingReasoning, setStreamingReasoning] = useState("");
+  const [liveTools, setLiveTools] = useState<LiveTool[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<ToastMessage | null>(null);
+  const [statsOpen, setStatsOpen] = useState(false);
+
+  const sessionRef = useRef<SessionView | null>(null);
+  const busyRef = useRef(false);
+  const initialized = useRef(false);
+
+  useEffect(() => {
+    sessionRef.current = session;
+    busyRef.current = busy;
+  }, [session, busy]);
+
+  const refreshSessions = useCallback(async () => {
+    const list = await api.listSessions();
+    setSessions(list);
+  }, []);
+
+  const loadSession = useCallback(async (id: string) => {
+    const view = await api.getSession(id);
+    setSession(view);
+    setStreamingText("");
+    setStreamingReasoning("");
+    setLiveTools([]);
+  }, []);
+
+  const bootstrap = useCallback(async () => {
+    const [loadedConfig, info] = await Promise.all([api.getConfig(), api.appInfo()]);
+    setConfig(loadedConfig);
+    setAppInfo(info);
+    const list = await api.listSessions();
+    setSessions(list);
+    const status = await api.getStatus();
+    if (status.running && status.session_id) {
+      setBusy(true);
+      await loadSession(status.session_id);
+      return;
+    }
+    if (list.length > 0) {
+      await loadSession(list[0].id);
+    } else {
+      const view = await api.newSession();
+      setSession(view);
+      setSessions(await api.listSessions());
+    }
+  }, [loadSession]);
+
+  useEffect(() => {
+    if (initialized.current) return;
+    initialized.current = true;
+    bootstrap().catch((err) => setError(errorMessage(err)));
+  }, [bootstrap]);
+
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    let disposed = false;
+    listenAgentEvents((event) => {
+      switch (event.type) {
+        case "run_started":
+          setBusy(true);
+          break;
+        case "user_message":
+          setSession((prev) =>
+            prev ? { ...prev, messages: [...prev.messages, event.message] } : prev,
+          );
+          break;
+        case "assistant_delta":
+          setStreamingText((text) => text + event.text);
+          break;
+        case "reasoning_delta":
+          setStreamingReasoning((text) => text + event.text);
+          break;
+        case "assistant_message":
+          setSession((prev) =>
+            prev ? { ...prev, messages: [...prev.messages, event.message] } : prev,
+          );
+          setStreamingText("");
+          setStreamingReasoning("");
+          break;
+        case "tool_started":
+          setLiveTools((prev) => [
+            ...prev.filter((tool) => tool.id !== event.id),
+            { id: event.id, name: event.name, args: event.args, running: true },
+          ]);
+          break;
+        case "tool_finished":
+          setLiveTools((prev) =>
+            prev.map((tool) =>
+              tool.id === event.id
+                ? {
+                    ...tool,
+                    running: false,
+                    ok: event.ok,
+                    output: event.output,
+                  }
+                : tool,
+            ),
+          );
+          break;
+        case "turn_finished":
+          setSession(event.session);
+          setBusy(false);
+          setStreamingText("");
+          setStreamingReasoning("");
+          setLiveTools([]);
+          refreshSessions().catch(() => undefined);
+          break;
+        case "run_finished":
+          setBusy(false);
+          if (event.error) {
+            setError(event.error);
+          } else if (event.canceled) {
+            setNotice({ level: "info", message: "已停止本轮运行" });
+          }
+          {
+            const current = sessionRef.current;
+            if (current) {
+              api
+                .getSession(current.id)
+                .then(setSession)
+                .catch(() => undefined);
+            }
+          }
+          break;
+        case "notice":
+          setNotice({ level: event.level, message: event.message });
+          if (event.level === "error") {
+            setError(event.message);
+          }
+          break;
+        case "usage":
+          break;
+        case "context_compacted":
+          setNotice({
+            level: "info",
+            message: `已压缩 ${event.removed_messages} 条历史消息`,
+          });
+          break;
+        default:
+          break;
+      }
+    })
+      .then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch((err) => setError(errorMessage(err)));
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [refreshSessions]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+
+  const send = useCallback(async (text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    try {
+      let current = sessionRef.current;
+      if (!current) {
+        current = await api.newSession();
+        setSession(current);
+      }
+      setError(null);
+      setBusy(true);
+      setStreamingText("");
+      setStreamingReasoning("");
+      setLiveTools([]);
+      await api.sendMessage(current.id, trimmed);
+    } catch (err) {
+      setBusy(false);
+      setError(errorMessage(err));
+    }
+  }, []);
+
+  const stop = useCallback(async () => {
+    try {
+      await api.cancelTurn();
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  }, []);
+
+  const retry = useCallback(async () => {
+    const current = sessionRef.current;
+    if (!current) return;
+    try {
+      setError(null);
+      setBusy(true);
+      await api.retryTurn(current.id);
+    } catch (err) {
+      setBusy(false);
+      setError(errorMessage(err));
+    }
+  }, []);
+
+  const compact = useCallback(async () => {
+    const current = sessionRef.current;
+    if (!current || busyRef.current) return;
+    try {
+      setError(null);
+      const compacted = await api.compactSession(current.id);
+      if (!compacted) {
+        setNotice({ level: "info", message: "消息太少，无需压缩" });
+      }
+      await loadSession(current.id);
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  }, [loadSession]);
+
+  const newSession = useCallback(async () => {
+    if (busyRef.current) return;
+    try {
+      const view = await api.newSession();
+      setSession(view);
+      setError(null);
+      await refreshSessions();
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  }, [refreshSessions]);
+
+  const selectSession = useCallback(
+    async (id: string) => {
+      if (busyRef.current || sessionRef.current?.id === id) return;
+      try {
+        await loadSession(id);
+        setError(null);
+      } catch (err) {
+        setError(errorMessage(err));
+      }
+    },
+    [loadSession],
+  );
+
+  const deleteSession = useCallback(
+    async (id: string) => {
+      if (busyRef.current) return;
+      try {
+        await api.deleteSession(id);
+        const list = await api.listSessions();
+        setSessions(list);
+        if (sessionRef.current?.id === id) {
+          if (list.length > 0) {
+            await loadSession(list[0].id);
+          } else {
+            const view = await api.newSession();
+            setSession(view);
+            setSessions(await api.listSessions());
+          }
+        }
+      } catch (err) {
+        setError(errorMessage(err));
+      }
+    },
+    [loadSession],
+  );
+
+  const renameSession = useCallback(
+    async (id: string, title: string) => {
+      try {
+        await api.renameSession(id, title);
+        await refreshSessions();
+        setSession((prev) => (prev && prev.id === id ? { ...prev, title } : prev));
+      } catch (err) {
+        setError(errorMessage(err));
+      }
+    },
+    [refreshSessions],
+  );
+
+  const refreshConfig = useCallback(async () => {
+    const loaded = await api.getConfig();
+    setConfig(loaded);
+  }, []);
+
+  const saveConfig = useCallback(async (next: Config) => {
+    const saved = await api.saveConfig(next);
+    setConfig(saved);
+    return saved;
+  }, []);
+
+  const clearError = useCallback(() => setError(null), []);
+
+  return useMemo(
+    () => ({
+      config,
+      appInfo,
+      sessions,
+      session,
+      busy,
+      streamingText,
+      streamingReasoning,
+      liveTools,
+      error,
+      notice,
+      statsOpen,
+      setStatsOpen,
+      send,
+      stop,
+      retry,
+      compact,
+      newSession,
+      selectSession,
+      deleteSession,
+      renameSession,
+      refreshConfig,
+      saveConfig,
+      refreshSessions,
+      clearError,
+    }),
+    [
+      config,
+      appInfo,
+      sessions,
+      session,
+      busy,
+      streamingText,
+      streamingReasoning,
+      liveTools,
+      error,
+      notice,
+      statsOpen,
+      send,
+      stop,
+      retry,
+      compact,
+      newSession,
+      selectSession,
+      deleteSession,
+      renameSession,
+      refreshConfig,
+      saveConfig,
+      refreshSessions,
+      clearError,
+    ],
+  );
+}
+
+export function findToolResult(
+  messages: Message[],
+  toolCallId: string,
+): Message | undefined {
+  return messages.find(
+    (message) => message.role === "tool" && message.tool_call_id === toolCallId,
+  );
+}
+

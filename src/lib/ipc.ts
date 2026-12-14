@@ -1,0 +1,76 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+
+import type {
+  AgentEvent,
+  AppInfo,
+  Config,
+  PluginInfo,
+  PluginUiState,
+  RunStatus,
+  SessionSummary,
+  SessionView,
+  SkillInfo,
+} from "../types";
+
+export const api = {
+  getConfig: () => invoke<Config>("get_config"),
+  saveConfig: (config: Config) => invoke<Config>("save_config", { config }),
+  listModels: () => invoke<string[]>("list_models"),
+  appInfo: () => invoke<AppInfo>("app_info"),
+
+  listSessions: () => invoke<SessionSummary[]>("list_sessions"),
+  getSession: (sessionId: string) => invoke<SessionView>("get_session", { sessionId }),
+  newSession: () => invoke<SessionView>("new_session"),
+  renameSession: (sessionId: string, title: string) =>
+    invoke<void>("rename_session", { sessionId, title }),
+  deleteSession: (sessionId: string) => invoke<void>("delete_session", { sessionId }),
+  sendMessage: (sessionId: string, text: string) =>
+    invoke<void>("send_message", { sessionId, text }),
+  retryTurn: (sessionId: string) => invoke<void>("retry_turn", { sessionId }),
+  cancelTurn: () => invoke<void>("cancel_turn"),
+  compactSession: (sessionId: string) => invoke<boolean>("compact_session", { sessionId }),
+  getStatus: () => invoke<RunStatus>("get_status"),
+
+  listSkills: () => invoke<SkillInfo[]>("list_skills"),
+  readSkill: (name: string) => invoke<string>("read_skill", { name }),
+  saveSkill: (name: string, content: string) =>
+    invoke<SkillInfo[]>("save_skill", { name, content }),
+  deleteSkill: (name: string) => invoke<SkillInfo[]>("delete_skill", { name }),
+  setSkillEnabled: (name: string, enabled: boolean) =>
+    invoke<SkillInfo[]>("set_skill_enabled", { name, enabled }),
+
+  listPlugins: () => invoke<PluginInfo[]>("list_plugins"),
+  getPluginUi: () => invoke<Record<string, PluginUiState>>("get_plugin_ui"),
+  readPluginUiSource: (pluginId: string) =>
+    invoke<string>("read_plugin_ui_source", { pluginId }),
+  setPluginEnabled: (pluginId: string, enabled: boolean) =>
+    invoke<PluginInfo[]>("set_plugin_enabled", { pluginId, enabled }),
+  pluginAction: (pluginId: string, tool: string, args?: unknown) =>
+    invoke<unknown>("plugin_action", { pluginId, tool, args: args ?? {} }),
+};
+
+export async function listenAgentEvents(
+  handler: (event: AgentEvent) => void,
+): Promise<() => void> {
+  return listen<AgentEvent>("agent://event", (event) => handler(event.payload));
+}
+
+export function errorMessage(error: unknown): string {
+  if (typeof error === "string") {
+    return error;
+  }
+  if (error && typeof error === "object" && "message" in error) {
+    return String((error as { message: unknown }).message);
+  }
+  return String(error);
+}
+
+export function prettyJson(value: unknown): string {
+  try {
+    return JSON.stringify(value, null, 2);
+  } catch {
+    return String(value);
+  }
+}
+

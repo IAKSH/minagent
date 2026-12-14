@@ -1,0 +1,92 @@
+import { useEffect, useState } from "react";
+
+import Sidebar from "./components/Sidebar";
+import Toast from "./components/Toast";
+import { useAgent } from "./lib/useAgent";
+import { usePlugins } from "./lib/usePlugins";
+import ChatView from "./views/ChatView";
+import PluginPageView from "./views/PluginPageView";
+import PluginsView from "./views/PluginsView";
+import SettingsView from "./views/SettingsView";
+import SkillsView from "./views/SkillsView";
+import type { ToastMessage, View } from "./types";
+
+export default function App() {
+  const agent = useAgent();
+  const plugins = usePlugins();
+  const [view, setView] = useState<View>({ kind: "chat" });
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [toast, setToast] = useState<ToastMessage | null>(null);
+
+  useEffect(() => {
+    if (agent.notice) setToast(agent.notice);
+  }, [agent.notice]);
+
+  useEffect(() => {
+    if (plugins.toast) setToast(plugins.toast);
+  }, [plugins.toast]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), 4500);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  const navigate = (next: View) => {
+    setView(next);
+    setSidebarOpen(false);
+  };
+  const openSidebar = () => setSidebarOpen(true);
+
+  return (
+    <div className="app-shell">
+      <Sidebar
+        agent={agent}
+        plugins={plugins}
+        view={view}
+        navigate={navigate}
+        open={sidebarOpen}
+        onClose={() => setSidebarOpen(false)}
+      />
+      <main className="main">
+        {view.kind === "chat" ? (
+          <ChatView
+            agent={agent}
+            plugins={plugins}
+            navigate={navigate}
+            onOpenSidebar={openSidebar}
+          />
+        ) : null}
+        {view.kind === "skills" ? (
+          <SkillsView plugins={plugins} onOpenSidebar={openSidebar} />
+        ) : null}
+        {view.kind === "plugins" ? (
+          <PluginsView
+            plugins={plugins}
+            appInfo={agent.appInfo}
+            navigate={navigate}
+            onOpenSidebar={openSidebar}
+          />
+        ) : null}
+        {view.kind === "settings" ? (
+          <SettingsView
+            agent={agent}
+            plugins={plugins}
+            navigate={navigate}
+            onOpenSidebar={openSidebar}
+          />
+        ) : null}
+        {view.kind === "plugin" ? (
+          <PluginPageView
+            view={view}
+            plugins={plugins}
+            navigate={navigate}
+            onOpenSidebar={openSidebar}
+          />
+        ) : null}
+      </main>
+      <Toast toast={toast} onClose={() => setToast(null)} />
+    </div>
+  );
+}
+
