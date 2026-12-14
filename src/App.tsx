@@ -3,9 +3,11 @@ import { useEffect, useState } from "react";
 import Sidebar from "./components/Sidebar";
 import Toast from "./components/Toast";
 import { useAgent } from "./lib/useAgent";
+import { useMcp } from "./lib/useMcp";
 import { usePlugins } from "./lib/usePlugins";
 import ChatView from "./views/ChatView";
 import PluginPageView from "./views/PluginPageView";
+import McpView from "./views/McpView";
 import PluginsView from "./views/PluginsView";
 import SettingsView from "./views/SettingsView";
 import SkillsView from "./views/SkillsView";
@@ -14,6 +16,7 @@ import type { ToastMessage, View } from "./types";
 export default function App() {
   const agent = useAgent();
   const plugins = usePlugins();
+  const mcp = useMcp();
   const [view, setView] = useState<View>({ kind: "chat" });
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
@@ -67,6 +70,9 @@ export default function App() {
             navigate={navigate}
             onOpenSidebar={openSidebar}
           />
+        ) : null}
+        {view.kind === "mcp" ? (
+          <McpView mcp={mcp} onOpenSidebar={openSidebar} />
         ) : null}
         {view.kind === "settings" ? (
           <SettingsView

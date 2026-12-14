@@ -11,6 +11,7 @@
 - **思维链**：解析 `reasoning_content` / `reasoning` 与 `<thinking>` 标签，流式展示、可折叠、不回传。
 - **Skills**：`SKILL.md` 渐进披露（目录常驻提示、正文按需加载），支持新建/编辑/删除/启停。
 - **原生插件**：运行时加载 `.so` / `.dll`（C ABI + JSON），插件可建线程/子进程；通过声明式 JSON UI 或可选 `ui.js` 新建页面、注入 UI 插槽。
+- **MCP 客户端**：连接 stdio 或 Streamable HTTP 的 MCP 服务器，自动发现并把 MCP 工具并入 Agent 工具表。
 - **多平台 UI**：响应式聊天界面、深色主题、移动端抽屉布局。
 
 ## 快速开始
@@ -146,6 +147,21 @@ CI=true pnpm tauri android build --debug --apk
   "ui": { "show_reasoning": true, "thinking_tags": true },
   "skills_disabled": [],
   "plugins_disabled": [],
+  "mcp_servers": [
+    {
+      "id": "fetch",
+      "name": "Fetch",
+      "enabled": true,
+      "transport": "stdio",
+      "command": "uvx",
+      "args": ["mcp-server-fetch"],
+      "env": {},
+      "cwd": null,
+      "url": null,
+      "headers": {},
+      "timeout_ms": 30000
+    }
+  ],
   "workspace": null
 }
 ```
@@ -160,6 +176,46 @@ CI=true pnpm tauri android build --debug --apk
 - 触发：`估算 > (context_window - max_output_tokens) * compression_threshold`。
 - 压缩：保留最近 N 条消息，把更早历史交给同一模型总结为一段摘要；不拆散 assistant tool_calls 与其 tool 结果；失败时使用占位摘要并提示。
 - 统计面板：估算/精确 prompt tokens、累计用量、消息数、工具调用数、压缩次数与消耗。
+
+## MCP
+
+MinAgent 是 MCP **客户端**，支持两种传输：
+
+- `stdio`：启动本地 MCP 服务器子进程，使用换行分隔的 JSON-RPC（协议版本 `2024-11-05`）。
+- `http`：Streamable HTTP（POST JSON-RPC；支持 JSON 与 SSE 响应，自动携带 `Mcp-Session-Id`）。
+
+连接成功后执行 `initialize` → `tools/list`，工具以 `mcp_<server>_<tool>` 的合法化名称暴露给模型；`tools/call` 的结果（text/resource/image）会转换成工具输出。配置在 `config.json` 的 `mcp_servers`，也可以在应用侧栏 **MCP** 页面添加/编辑/启停/删除、重连全部。
+
+```json
+{
+  "mcp_servers": [
+    {
+      "id": "fetch",
+      "name": "Fetch",
+      "enabled": true,
+      "transport": "stdio",
+      "command": "uvx",
+      "args": ["mcp-server-fetch"],
+      "timeout_ms": 30000
+    },
+    {
+      "id": "remote",
+      "name": "Remote MCP",
+      "enabled": false,
+      "transport": "http",
+      "url": "https://example.com/mcp",
+      "headers": { "Authorization": "Bearer <token>" },
+      "timeout_ms": 30000
+    }
+  ]
+}
+```
+
+说明：
+
+- stdio 服务器以当前用户权限运行、无沙盒；只配置可信命令。Android 上通常只能启动系统二进制，建议使用 HTTP 传输。
+- 修改配置或启停会在空闲时重连；运行中的 Agent 使用启动时的工具快照。服务器工具动态变化时点“重连全部”。
+- 当前未实现 MCP 服务端模式、prompts/resources/sampling、OAuth 与旧版 HTTP+SSE 传输。
 
 ## 原生插件
 
@@ -349,7 +405,7 @@ examples/plugins       原生插件示例
 
 ```bash
 export CARGO_HOME="$PWD/.cargo-home"
-cargo test -p minagent-core -p minagent-plugin-abi -p minagent-plugin-sdk -p minagent-plugin-host
+cargo test -p minagent-core -p minagent-mcp -p minagent-plugin-abi -p minagent-plugin-sdk -p minagent-plugin-host
 bash scripts/build-plugin-linux.sh
 MINAGENT_PLUGIN_DIR="$PWD/examples/plugins/native-hello" \
   cargo test -p minagent-plugin-host --test load_example -- --ignored
@@ -357,7 +413,9 @@ pnpm build
 bash scripts/check-tauri-nodeps.sh   # 无 GTK/WebKit 开发包时的编译检查（不链接）
 ```
 
-Android debug APK 已在本地工具链验证：`dist-artifacts/minagent-android-debug.apk`（arm64-v8a / armeabi-v7a / x86 / x86_64）。
+MCP 客户端有 stdio 与 HTTP 两个端到端测试（内置 mock MCP 服务器）。
+
+Android debug APK 已在本地工具链验证：`dist-artifacts/minagent-android-debug.apk`（arm64-v8a / armeabi-v7a / x86 / x86_64，含 MCP 客户端）。
 
 本仓库在无 GUI 的容器中完成：core/插件单元测试、真实 dlopen 示例插件、前端类型检查与构建、Tauri 层 `cargo check`，并成功产出 Android debug APK（四种 ABI）。桌面实际运行需要在有 WebKit/GTK 开发包的机器上执行 `pnpm tauri dev`。
 
@@ -365,7 +423,8 @@ Android debug APK 已在本地工具链验证：`dist-artifacts/minagent-android
 
 - 无沙盒、无命令审批、无插件签名；仅适合可信本地环境。
 - 原生插件同进程运行，无崩溃隔离；后续可加桌面端子进程宿主。
-- 工具按顺序执行，未并行；未实现 MCP / 子 agent / 多模态 / Responses API。
+- 工具按顺序执行，未并行；未实现子 agent / 多模态 / Responses API。
+- MCP 仅支持客户端（stdio + Streamable HTTP），未实现服务端、prompts/resources/sampling、OAuth。
 - Android 应用内插件安装器未实现；当前通过 adb/开发脚本或构建期预置。
 - 前端无单元测试；桌面 UI 需人工验收。
 

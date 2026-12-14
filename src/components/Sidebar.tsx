@@ -77,6 +77,7 @@ export default function Sidebar({
               ["chat", "聊天"],
               ["skills", "技能"],
               ["plugins", "插件"],
+              ["mcp", "MCP"],
               ["settings", "设置"],
             ] as const
           ).map(([kind, label]) => (

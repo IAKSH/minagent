@@ -222,6 +222,35 @@ export interface PluginUiState {
   status?: string | null;
 }
 
+export type McpTransport = "stdio" | "http";
+export type McpStatus = "disabled" | "connecting" | "ready" | "error";
+
+export interface McpServerConfig {
+  id: string;
+  name: string;
+  enabled: boolean;
+  transport: McpTransport;
+  command?: string | null;
+  args: string[];
+  env: Record<string, string>;
+  cwd?: string | null;
+  url?: string | null;
+  headers: Record<string, string>;
+  timeout_ms: number;
+}
+
+export interface McpToolInfo {
+  name: string;
+  description: string;
+  llm_name: string;
+}
+
+export interface McpServerInfo extends McpServerConfig {
+  status: McpStatus;
+  error: string | null;
+  tools: McpToolInfo[];
+}
+
 export type AgentEvent =
   | { type: "run_started"; session_id: string }
   | { type: "user_message"; message: Message }
@@ -244,12 +273,19 @@ export type AgentEvent =
   | { type: "run_finished"; ok: boolean; canceled: boolean; error?: string | null }
   | { type: "plugin_ui_changed"; plugin_id: string; state: PluginUiState }
   | { type: "plugin_status_changed"; plugin_id: string; status: PluginStatus; error?: string | null }
-  | { type: "plugin_notice"; plugin_id: string; level: string; message: string };
+  | { type: "plugin_notice"; plugin_id: string; level: string; message: string }
+  | {
+      type: "mcp_status_changed";
+      server_id: string;
+      status: McpStatus;
+      error?: string | null;
+    };
 
 export type View =
   | { kind: "chat" }
   | { kind: "skills" }
   | { kind: "plugins" }
+  | { kind: "mcp" }
   | { kind: "settings" }
   | { kind: "plugin"; pluginId: string; pageId: string; js: boolean };
 
@@ -257,4 +293,3 @@ export interface ToastMessage {
   level: string;
   message: string;
 }
-

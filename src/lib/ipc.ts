@@ -7,6 +7,8 @@ import type {
   Config,
   PluginInfo,
   PluginUiState,
+  McpServerConfig,
+  McpServerInfo,
   RunStatus,
   SessionSummary,
   SessionView,
@@ -48,6 +50,15 @@ export const api = {
     invoke<PluginInfo[]>("set_plugin_enabled", { pluginId, enabled }),
   pluginAction: (pluginId: string, tool: string, args?: unknown) =>
     invoke<unknown>("plugin_action", { pluginId, tool, args: args ?? {} }),
+
+  listMcpServers: () => invoke<McpServerInfo[]>("list_mcp_servers"),
+  saveMcpServer: (server: McpServerConfig) =>
+    invoke<McpServerInfo[]>("save_mcp_server", { server }),
+  deleteMcpServer: (serverId: string) =>
+    invoke<McpServerInfo[]>("delete_mcp_server", { serverId }),
+  setMcpEnabled: (serverId: string, enabled: boolean) =>
+    invoke<McpServerInfo[]>("set_mcp_enabled", { serverId, enabled }),
+  refreshMcpServers: () => invoke<McpServerInfo[]>("refresh_mcp_servers"),
 };
 
 export async function listenAgentEvents(
@@ -73,4 +84,3 @@ export function prettyJson(value: unknown): string {
     return String(value);
   }
 }
-
