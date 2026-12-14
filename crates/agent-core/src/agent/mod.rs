@@ -179,14 +179,13 @@ impl Agent {
             return Err(Error::Config("缺少用户消息".to_string()));
         }
 
-        let mut reached_max_iterations = false;
+        let mut completed = false;
         'turns: for iteration in 0..self.config.agent.max_iterations {
             if cancel.is_cancelled() {
                 outcome.canceled = true;
                 break;
             }
             outcome.iterations = iteration + 1;
-            reached_max_iterations = outcome.iterations == self.config.agent.max_iterations;
 
             if let Err(error) = self
                 .compact_if_needed(session, false, sink, &cancel)
@@ -342,6 +341,14 @@ impl Agent {
                 })
                 .collect();
 
+            if text.trim().is_empty() && calls.is_empty() {
+                sink.emit(AgentEvent::Notice {
+                    level: "warn".to_string(),
+                    message: "模型返回了空响应".to_string(),
+                });
+                break 'turns;
+            }
+
             let assistant = session.append_assistant(text, non_empty(reasoning), calls.clone());
             sink.persist(session);
             sink.emit(AgentEvent::AssistantMessage {
@@ -349,6 +356,7 @@ impl Agent {
             });
 
             if calls.is_empty() {
+                completed = true;
                 break 'turns;
             }
 
@@ -381,7 +389,7 @@ impl Agent {
             }
         }
 
-        if reached_max_iterations && !outcome.canceled {
+        if !completed && !outcome.canceled {
             sink.emit(AgentEvent::Notice {
                 level: "warn".to_string(),
                 message: format!("达到最大工具调用轮数（{}）", self.config.agent.max_iterations),
