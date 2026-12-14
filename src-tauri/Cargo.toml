@@ -23,4 +23,5 @@ uuid.workspace = true
 async-trait.workspace = true
 minagent-core = { path = "../crates/agent-core" }
 minagent-plugin-abi = { path = "../crates/plugin-abi" }
+minagent-mcp = { path = "../crates/mcp" }
 minagent-plugin-host = { path = "../crates/plugin-host" }

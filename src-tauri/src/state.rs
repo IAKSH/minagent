@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 use minagent_core::{Config, SessionStore};
 
+use crate::mcp_manager::McpManager;
 use crate::paths::Paths;
 use crate::plugin_manager::PluginManager;
 
@@ -20,6 +21,7 @@ pub struct AppState {
     pub config: RwLock<Config>,
     pub sessions: SessionStore,
     pub plugins: Arc<PluginManager>,
+    pub mcp: Arc<McpManager>,
     pub run: Mutex<Option<RunHandle>>,
 }
 

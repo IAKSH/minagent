@@ -8,7 +8,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use minagent_core::agent::{Agent, TurnInput, TurnSink};
-use minagent_core::config::Config;
+use minagent_core::config::{validate_mcp_server, Config, McpServerConfig};
 use minagent_core::llm::openai::OpenAiClient;
 use minagent_core::session::{Session, SessionView};
 use minagent_core::skills::{SkillInfo, SkillStore};
@@ -17,6 +17,7 @@ use minagent_core::{Error as CoreError, SessionStore};
 
 use crate::events;
 use crate::paths::Paths;
+use crate::mcp_manager::{McpManager, McpServerInfo};
 use crate::plugin_manager::{PluginInfo, PluginManager, PluginUiState};
 use crate::state::{AppState, RunHandle};
 
@@ -95,7 +96,7 @@ fn config_of(state: &AppState) -> Config {
         .unwrap_or_default()
 }
 
-fn ensure_idle(state: &AppState) -> ApiResult<()> {
+pub(crate) fn ensure_idle(state: &AppState) -> ApiResult<()> {
     if let Some(session_id) = state.running_session() {
         return Err(ApiError::busy(session_id));
     }
@@ -142,9 +143,11 @@ fn combined_tools(
     config: &Config,
     skills: &SkillStore,
     plugins: &PluginManager,
+    mcp: &McpManager,
 ) -> Vec<Arc<dyn Tool>> {
     let mut tools = ToolRegistry::default_tools(config, &skills.enabled());
     tools.extend(plugins.tools());
+    tools.extend(mcp.tools());
     tools
 }
 
@@ -152,9 +155,10 @@ fn view_for(
     config: &Config,
     skills: &SkillStore,
     plugins: &PluginManager,
+    mcp: &McpManager,
     session: &Session,
 ) -> ApiResult<SessionView> {
-    let tools = combined_tools(config, skills, plugins);
+    let tools = combined_tools(config, skills, plugins, mcp);
     let agent = make_agent(config.clone(), skills, tools)?;
     Ok(agent.session_view(session))
 }
@@ -198,7 +202,7 @@ fn prepare_run(app: &AppHandle) -> ApiResult<PreparedRun> {
     let config = config_of(&state);
     config.validate_for_request()?;
     let skills = build_skills(&state.paths, &config, &state.plugins)?;
-    let tools = combined_tools(&config, &skills, &state.plugins);
+    let tools = combined_tools(&config, &skills, &state.plugins, &state.mcp);
     Ok(PreparedRun {
         config,
         sessions: state.sessions.clone(),
@@ -326,7 +330,7 @@ pub fn get_session(state: State<'_, AppState>, session_id: String) -> ApiResult<
     let config = config_of(&state);
     let skills = build_skills(&state.paths, &config, &state.plugins)?;
     let session = state.sessions.load(id)?;
-    view_for(&config, &skills, &state.plugins, &session)
+    view_for(&config, &skills, &state.plugins, &state.mcp, &session)
 }
 
 #[tauri::command]
@@ -335,7 +339,7 @@ pub fn new_session(state: State<'_, AppState>) -> ApiResult<SessionView> {
     let workspace = workspace_for(&config, &state.paths);
     let session = state.sessions.create(workspace)?;
     let skills = build_skills(&state.paths, &config, &state.plugins)?;
-    view_for(&config, &skills, &state.plugins, &session)
+    view_for(&config, &skills, &state.plugins, &state.mcp, &session)
 }
 
 #[tauri::command]
@@ -571,3 +575,119 @@ pub async fn plugin_action(
         .map_err(|error| ApiError::new("plugin", error))
 }
 
+
+
+#[tauri::command]
+pub fn list_mcp_servers(state: State<'_, AppState>) -> Vec<McpServerInfo> {
+    state.mcp.list()
+}
+
+#[tauri::command]
+pub async fn save_mcp_server(
+    app: AppHandle,
+    mut server: McpServerConfig,
+) -> ApiResult<Vec<McpServerInfo>> {
+    {
+        let state = app.state::<AppState>();
+        ensure_idle(&state)?;
+        server.id = server.id.trim().to_string();
+        server.name = server.name.trim().to_string();
+        server.command = server
+            .command
+            .as_ref()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        server.url = server
+            .url
+            .as_ref()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        server.cwd = server
+            .cwd
+            .as_ref()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        validate_mcp_server(&server)?;
+        let mut config = config_of(&state);
+        if let Some(existing) = config
+            .mcp_servers
+            .iter_mut()
+            .find(|item| item.id == server.id)
+        {
+            *existing = server;
+        } else {
+            config.mcp_servers.push(server);
+        }
+        config.normalize();
+        config.save(&state.paths.config_file)?;
+        if let Ok(mut current) = state.config.write() {
+            *current = config;
+        };
+    }
+    let state = app.state::<AppState>();
+    let manager = state.mcp.clone();
+    let configs = config_of(&state).mcp_servers;
+    manager.sync(configs).await;
+    Ok(manager.list())
+}
+
+#[tauri::command]
+pub async fn delete_mcp_server(app: AppHandle, server_id: String) -> ApiResult<Vec<McpServerInfo>> {
+    {
+        let state = app.state::<AppState>();
+        ensure_idle(&state)?;
+        let mut config = config_of(&state);
+        config.mcp_servers.retain(|item| item.id != server_id);
+        config.save(&state.paths.config_file)?;
+        if let Ok(mut current) = state.config.write() {
+            *current = config;
+        };
+    }
+    let state = app.state::<AppState>();
+    let manager = state.mcp.clone();
+    let configs = config_of(&state).mcp_servers;
+    manager.sync(configs).await;
+    Ok(manager.list())
+}
+
+#[tauri::command]
+pub async fn set_mcp_enabled(
+    app: AppHandle,
+    server_id: String,
+    enabled: bool,
+) -> ApiResult<Vec<McpServerInfo>> {
+    {
+        let state = app.state::<AppState>();
+        ensure_idle(&state)?;
+        let mut config = config_of(&state);
+        let server = config
+            .mcp_servers
+            .iter_mut()
+            .find(|item| item.id == server_id)
+            .ok_or_else(|| ApiError::new("not_found", format!("未找到 MCP 服务器 {server_id}")))?;
+        server.enabled = enabled;
+        config.save(&state.paths.config_file)?;
+        if let Ok(mut current) = state.config.write() {
+            *current = config;
+        };
+    }
+    let state = app.state::<AppState>();
+    let manager = state.mcp.clone();
+    let configs = config_of(&state).mcp_servers;
+    manager.sync(configs).await;
+    Ok(manager.list())
+}
+
+#[tauri::command]
+pub async fn refresh_mcp_servers(app: AppHandle) -> ApiResult<Vec<McpServerInfo>> {
+    let configs = {
+        let state = app.state::<AppState>();
+        ensure_idle(&state)?;
+        let configs = config_of(&state).mcp_servers;
+        let manager = state.mcp.clone();
+        drop(state);
+        (manager, configs)
+    };
+    configs.0.reload(configs.1).await;
+    Ok(configs.0.list())
+}

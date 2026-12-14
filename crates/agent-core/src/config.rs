@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -60,6 +61,8 @@ fn default_true() -> bool {
 fn default_version() -> u32 {
     1
 }
+
+
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -155,6 +158,7 @@ pub struct Config {
     pub ui: UiConfig,
     pub skills_disabled: Vec<String>,
     pub plugins_disabled: Vec<String>,
+    pub mcp_servers: Vec<McpServerConfig>,
     pub workspace: Option<String>,
 }
 
@@ -168,9 +172,107 @@ impl Default for Config {
             ui: UiConfig::default(),
             skills_disabled: Vec::new(),
             plugins_disabled: Vec::new(),
+            mcp_servers: Vec::new(),
             workspace: None,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum McpTransport {
+    #[default]
+    Stdio,
+    Http,
+}
+
+fn default_mcp_timeout() -> u64 {
+    30_000
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct McpServerConfig {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub transport: McpTransport,
+    pub command: Option<String>,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    pub cwd: Option<String>,
+    pub url: Option<String>,
+    pub headers: BTreeMap<String, String>,
+    pub timeout_ms: u64,
+}
+
+impl Default for McpServerConfig {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            enabled: true,
+            transport: McpTransport::Stdio,
+            command: None,
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            cwd: None,
+            url: None,
+            headers: BTreeMap::new(),
+            timeout_ms: default_mcp_timeout(),
+        }
+    }
+}
+
+pub fn validate_mcp_server(server: &McpServerConfig) -> Result<()> {
+    let id = server.id.trim();
+    let valid_id = (2..=32).contains(&id.len())
+        && id
+            .chars()
+            .next()
+            .map(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+            .unwrap_or(false)
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
+    if !valid_id {
+        return Err(Error::Config(
+            "MCP id 必须匹配 [a-z0-9][a-z0-9_-]{1,31}".to_string(),
+        ));
+    }
+    if server.name.trim().is_empty() || server.name.chars().count() > 60 {
+        return Err(Error::Config("MCP 名称必须为 1..=60 字符".to_string()));
+    }
+    match server.transport {
+        McpTransport::Stdio => {
+            if server
+                .command
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .is_empty()
+            {
+                return Err(Error::Config("stdio 传输必须填写 command".to_string()));
+            }
+        }
+        McpTransport::Http => {
+            let url = server.url.as_deref().unwrap_or("").trim();
+            if !url.starts_with("http://") && !url.starts_with("https://") {
+                return Err(Error::Config(
+                    "HTTP 传输必须填写 http(s) URL".to_string(),
+                ));
+            }
+        }
+    }
+    if !(1_000..=600_000).contains(&server.timeout_ms) {
+        return Err(Error::Config("MCP timeout_ms 必须在 1000..=600000".to_string()));
+    }
+    for key in server.env.keys().chain(server.headers.keys()) {
+        if key.trim().is_empty() {
+            return Err(Error::Config("MCP 环境变量/请求头名称不能为空".to_string()));
+        }
+    }
+    Ok(())
 }
 
 impl Config {
@@ -250,4 +352,3 @@ impl Config {
         Ok(())
     }
 }
-

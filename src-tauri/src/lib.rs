@@ -1,5 +1,6 @@
 mod commands;
 mod events;
+mod mcp_manager;
 mod paths;
 mod plugin_manager;
 mod state;
@@ -10,6 +11,7 @@ use tauri::Manager;
 
 use minagent_core::{Config, SessionStore};
 
+use crate::mcp_manager::McpManager;
 use crate::paths::Paths;
 use crate::plugin_manager::PluginManager;
 use crate::state::AppState;
@@ -33,15 +35,21 @@ pub fn run() {
             let paths = Paths::resolve(&handle, &config)?;
             let sessions = SessionStore::new(&paths.sessions_dir)?;
             let plugins = Arc::new(PluginManager::new(handle.clone(), paths.clone(), &config));
+            let mcp = Arc::new(McpManager::new(handle.clone()));
+            let mcp_configs = config.mcp_servers.clone();
             app.manage(AppState {
                 paths,
                 config: RwLock::new(config),
                 sessions,
                 plugins: plugins.clone(),
+                mcp: mcp.clone(),
                 run: Mutex::new(None),
             });
             tauri::async_runtime::spawn(async move {
                 plugins.load_all().await;
+            });
+            tauri::async_runtime::spawn(async move {
+                mcp.load_all(mcp_configs).await;
             });
             Ok(())
         })
@@ -70,6 +78,11 @@ pub fn run() {
             commands::read_plugin_ui_source,
             commands::set_plugin_enabled,
             commands::plugin_action,
+            commands::list_mcp_servers,
+            commands::save_mcp_server,
+            commands::delete_mcp_server,
+            commands::set_mcp_enabled,
+            commands::refresh_mcp_servers,
         ])
         .run(tauri::generate_context!())
         .expect("error while running MinAgent");
