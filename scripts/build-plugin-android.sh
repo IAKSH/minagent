@@ -36,9 +36,12 @@ if [ ! -x "$CLANG" ]; then
   exit 1
 fi
 
-export "CC_${TARGET//-/_}=$CLANG"
-export "AR_${TARGET//-/_}=$TOOLCHAIN/bin/llvm-ar"
-export "CARGO_TARGET_${TARGET^^//-/_}_LINKER=$CLANG"
+TARGET_ENV="${TARGET//-/_}"
+TARGET_UPPER="${TARGET^^}"
+CARGO_TARGET_ENV="${TARGET_UPPER//-/_}"
+export "CC_${TARGET_ENV}=$CLANG"
+export "AR_${TARGET_ENV}=$TOOLCHAIN/bin/llvm-ar"
+export "CARGO_TARGET_${CARGO_TARGET_ENV}_LINKER=$CLANG"
 export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-Wl,-z,max-page-size=16384"
 
 rustup target add "$TARGET" >/dev/null 2>&1 || true

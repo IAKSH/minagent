@@ -48,7 +48,7 @@ pnpm tauri dev
 
 ### Android
 
-前置：JDK 17+（Gradle 9.9.2 可运行 Java ≤26）、Android SDK Platform 37、Build-Tools 37.0.0、NDK `29.0.13846066`、`rustup` 与 Android targets。Tauri 2.13.1 的模板使用 Gradle 9.9.2 / AGP 9.5.2 / compileSdk 37，CLI 固定期望 NDK `29.0.13846066`。
+前置：JDK 17+（Gradle 9.9.2 可运行 Java ≤26）、Android SDK Platform 37.0、Build-Tools 37.0.0、NDK `29.0.13846066`、`rustup` 与 Android targets。Tauri 2.13.1 模板使用 Gradle 9.9.2 / AGP 9.5.2 / compileSdk 37。注意 SDK 包名是 `platforms;android-37.0`，而 `compileSdk = 37` 查找 `platforms/android-37`，需要建软链接（见下）。
 
 ```bash
 # Android targets
@@ -57,6 +57,8 @@ rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-and
 export ANDROID_HOME="$HOME/Android/Sdk"
 export NDK_HOME="$ANDROID_HOME/ndk/29.0.13846066"
 export JAVA_HOME="/path/to/jdk"          # 可选，未设置时使用 PATH 上的 java
+ln -sfn android-37.0 "$ANDROID_HOME/platforms/android-37"
+unset ANDROID_SDK_HOME                    # 只保留 ANDROID_USER_HOME，避免 AGP 冲突
 
 # 首次：生成 android 工程
 CI=true pnpm tauri android init
@@ -67,7 +69,46 @@ CI=true pnpm tauri android build --debug --apk
 
 产物在 `src-tauri/gen/android/app/build/outputs/apk/`。本仓库的 `scripts/android-env.sh` 可导出本地工具链变量，`scripts/build-plugin-android.sh` 可交叉编译示例插件。
 
-Fedora 44 官方源只有 `java-25-openjdk-devel`、`rustup`、`android-tools`，**没有** Android SDK/NDK，需要从 Google 下载（`commandlinetools-linux-*_latest.zip` + `sdkmanager` 安装上面的版本）。无 root 环境可以参考计划中的本地工具链步骤，把所有组件放进 `./tools/`。
+Fedora 44 官方源只有 `java-25-openjdk-devel`、`rustup`、`android-tools`，**没有** Android SDK/NDK，需要从 Google 下载（`commandlinetools-linux-*_latest.zip` + `sdkmanager` 安装上面的版本）。
+
+无 root 时的本地工具链（约 2–2.5GB，全部放 `./tools/`）：
+
+```bash
+mkdir -p tools/{downloads,jdk,android-sdk/cmdline-tools/latest,android-user-home,gradle}
+curl -fL -o tools/downloads/jdk.tar.gz \
+  "https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_x64_linux_hotspot_25.0.5.1_2.tar.gz"
+tar -xzf tools/downloads/jdk.tar.gz -C tools/jdk --strip-components=1
+
+curl -fL -o tools/downloads/rustup-init \
+  https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init
+chmod +x tools/downloads/rustup-init
+RUSTUP_HOME=$PWD/tools/rustup CARGO_HOME=$PWD/tools/cargo \
+  RUSTUP_INIT_SKIP_PATH_CHECK=yes tools/downloads/rustup-init -y --no-modify-path --profile minimal
+tools/cargo/bin/rustup default stable
+tools/cargo/bin/rustup target add aarch64-linux-android armv7-linux-androideabi \
+  x86_64-linux-android i686-linux-android
+
+curl -fL -o tools/downloads/cmdline-tools.zip \
+  https://dl.google.com/android/repository/commandlinetools-linux-17093898_latest.zip
+unzip -q tools/downloads/cmdline-tools.zip -d tools/android-sdk
+mv tools/android-sdk/cmdline-tools tools/android-sdk/cmdline-tools-latest
+mkdir -p tools/android-sdk/cmdline-tools && mv tools/android-sdk/cmdline-tools-latest tools/android-sdk/cmdline-tools/latest
+
+export ANDROID_HOME="$PWD/tools/android-sdk"
+export JAVA_HOME="$PWD/tools/jdk"
+export ANDROID_USER_HOME="$PWD/tools/android-user-home"
+export PATH="$JAVA_HOME/bin:$ANDROID_HOME/cmdline-tools/latest/bin:$PWD/tools/cargo/bin:$PATH"
+yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses || true
+sdkmanager --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-37.0" "build-tools;37.0.0" "ndk;29.0.13846066"
+ln -sfn android-37.0 "$ANDROID_HOME/platforms/android-37"
+
+export NDK_HOME="$ANDROID_HOME/ndk/29.0.13846066"
+export GRADLE_USER_HOME="$PWD/tools/gradle"
+unset ANDROID_SDK_HOME
+CI=true pnpm tauri android init
+CI=true pnpm tauri android build --debug --apk
+```
+
 
 ## 配置
 
@@ -316,7 +357,7 @@ pnpm build
 bash scripts/check-tauri-nodeps.sh   # 无 GTK/WebKit 开发包时的编译检查（不链接）
 ```
 
-本仓库在无 GUI 的容器中完成：core/插件单元测试、真实 dlopen 示例插件、前端类型检查与构建、Tauri 层 `cargo check`。桌面实际运行、Android APK 需要在有对应系统依赖的机器上执行上述命令。
+本仓库在无 GUI 的容器中完成：core/插件单元测试、真实 dlopen 示例插件、前端类型检查与构建、Tauri 层 `cargo check`，并成功产出 Android debug APK（四种 ABI）。桌面实际运行需要在有 WebKit/GTK 开发包的机器上执行 `pnpm tauri dev`。
 
 ## 已知限制 / 后续
 
