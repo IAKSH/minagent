@@ -13,6 +13,7 @@ export interface Message {
   reasoning?: string | null;
   tool_calls?: ToolCall[];
   tool_call_id?: string | null;
+  is_error?: boolean;
   created_at: string;
 }
 

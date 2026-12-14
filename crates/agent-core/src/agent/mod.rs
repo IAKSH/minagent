@@ -377,7 +377,7 @@ impl Agent {
                 let ctx = self.tool_ctx(&session.workspace, &cancel);
                 let output = self.tools.call(&call.name, args, &ctx).await;
                 let duration_ms = started.elapsed().as_millis() as u64;
-                session.append_tool(&call.id, output.content.clone());
+                session.append_tool(&call.id, output.content.clone(), output.is_error);
                 sink.persist(session);
                 sink.emit(AgentEvent::ToolFinished {
                     id: call.id.clone(),

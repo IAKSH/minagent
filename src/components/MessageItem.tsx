@@ -49,7 +49,7 @@ export default function MessageItem({
               name={call.name}
               args={parseArguments(call.arguments)}
               running={false}
-              ok={result ? !result.content.startsWith("ERROR:") : undefined}
+              ok={result ? !result.is_error : undefined}
               output={result?.content}
             />
           );

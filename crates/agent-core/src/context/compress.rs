@@ -130,7 +130,7 @@ mod tests {
         let messages = vec![
             user("u1"),
             assistant_with_tool(),
-            Message::tool("call_1", "result"),
+            Message::tool("call_1", "result", false),
             user("u2"),
             Message::assistant("done", None, vec![]),
         ];

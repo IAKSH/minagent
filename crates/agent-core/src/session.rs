@@ -41,6 +41,8 @@ pub struct Message {
     pub tool_calls: Vec<ToolCall>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
+    #[serde(default)]
+    pub is_error: bool,
     pub created_at: DateTime<Utc>,
 }
 
@@ -53,6 +55,7 @@ impl Message {
             reasoning: None,
             tool_calls: Vec::new(),
             tool_call_id: None,
+            is_error: false,
             created_at: Utc::now(),
         }
     }
@@ -72,9 +75,14 @@ impl Message {
         message
     }
 
-    pub fn tool(tool_call_id: impl Into<String>, content: impl Into<String>) -> Self {
+    pub fn tool(
+        tool_call_id: impl Into<String>,
+        content: impl Into<String>,
+        is_error: bool,
+    ) -> Self {
         let mut message = Self::base(Role::Tool, content.into());
         message.tool_call_id = Some(tool_call_id.into());
+        message.is_error = is_error;
         message
     }
 }
@@ -188,8 +196,13 @@ impl Session {
         message
     }
 
-    pub fn append_tool(&mut self, tool_call_id: impl Into<String>, content: impl Into<String>) -> Message {
-        let message = Message::tool(tool_call_id, content);
+    pub fn append_tool(
+        &mut self,
+        tool_call_id: impl Into<String>,
+        content: impl Into<String>,
+        is_error: bool,
+    ) -> Message {
+        let message = Message::tool(tool_call_id, content, is_error);
         self.messages.push(message.clone());
         self.touch();
         message
