@@ -175,6 +175,17 @@ CI=true pnpm tauri android build --debug --apk
 - Android 上 stdio 仅能起系统二进制，通常应使用 HTTP。
 - 当前未实现 MCP 服务端、prompts/resources/sampling、OAuth、旧版 HTTP+SSE。
 
+### 前端 / UI 主题
+
+- 配色、字体、圆角、阴影全部走 `src/styles.css` 的 CSS 变量：`:root` 是日间主题
+  （暖白 + 赤陶色），`:root[data-theme="dark"]` 是夜间主题。组件样式只引用变量，
+  不要写死十六进制颜色。
+- 主题状态在 `src/lib/useTheme.ts`：`initTheme()` 在 `main.tsx` 首屏渲染前应用；
+  偏好存 `localStorage["minagent.theme"]`，未手动选择时跟随系统 `prefers-color-scheme`。
+  设置页「外观」与侧边栏底部的 `ThemeToggle` 都是一键切换。
+- 图标统一用 `src/components/Icon.tsx` 的内联 SVG，不要再用 `☰`、`×` 等字符按钮。
+- 新增页面只要复用现有 token 就会自动适配两套主题；需要新颜色时先加语义变量。
+
 ## 测试与验收
 
 - Rust：core / MCP / 插件 crate 单测 + MCP stdio/HTTP 端到端 + 示例插件真实 dlopen。
@@ -206,4 +217,3 @@ CI=true pnpm tauri android build --debug --apk
 - 前端无单元测试；插件 `ui.js` 无隔离。
 
 保持本文件与架构同步；新增 crate/命令/协议或改变约束时请更新它。
-

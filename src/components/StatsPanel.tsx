@@ -1,5 +1,6 @@
 import { formatNumber } from "../lib/format";
 import type { ContextStats, SessionStats } from "../types";
+import Icon from "./Icon";
 
 export default function StatsPanel({
   context,
@@ -50,8 +51,13 @@ export default function StatsPanel({
     <aside className="stats-panel">
       <div className="stats-head">
         <strong>上下文统计</strong>
-        <button type="button" className="icon-btn" onClick={onClose}>
-          ×
+        <button
+          type="button"
+          className="icon-btn"
+          aria-label="关闭统计"
+          onClick={onClose}
+        >
+          <Icon name="close" size={15} />
         </button>
       </div>
       <dl className="stats-grid">
@@ -66,4 +72,3 @@ export default function StatsPanel({
     </aside>
   );
 }
-

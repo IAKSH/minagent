@@ -1,5 +1,5 @@
-import type { PluginsController } from "../lib/usePlugins";
 import { parseArguments } from "../lib/format";
+import type { PluginsController } from "../lib/usePlugins";
 import type { Message, View } from "../types";
 import Markdown from "./Markdown";
 import SlotItems from "./SlotItems";
@@ -32,7 +32,9 @@ export default function MessageItem({
   }
   return (
     <article className="message assistant">
-      <div className="avatar">M</div>
+      <div className="avatar" aria-hidden="true">
+        ✻
+      </div>
       <div className="message-body">
         {showReasoning && message.reasoning ? (
           <details className="reasoning">
@@ -59,4 +61,3 @@ export default function MessageItem({
     </article>
   );
 }
-

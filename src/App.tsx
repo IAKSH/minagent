@@ -5,6 +5,7 @@ import Toast from "./components/Toast";
 import { useAgent } from "./lib/useAgent";
 import { useMcp } from "./lib/useMcp";
 import { usePlugins } from "./lib/usePlugins";
+import { useTheme } from "./lib/useTheme";
 import ChatView from "./views/ChatView";
 import PluginPageView from "./views/PluginPageView";
 import McpView from "./views/McpView";
@@ -17,6 +18,7 @@ export default function App() {
   const agent = useAgent();
   const plugins = usePlugins();
   const mcp = useMcp();
+  const theme = useTheme();
   const [view, setView] = useState<View>({ kind: "chat" });
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
@@ -50,6 +52,8 @@ export default function App() {
         navigate={navigate}
         open={sidebarOpen}
         onClose={() => setSidebarOpen(false)}
+        theme={theme.theme}
+        onToggleTheme={theme.toggleTheme}
       />
       <main className="main">
         {view.kind === "chat" ? (
@@ -80,6 +84,8 @@ export default function App() {
             plugins={plugins}
             navigate={navigate}
             onOpenSidebar={openSidebar}
+            theme={theme.theme}
+            onSetTheme={theme.setTheme}
           />
         ) : null}
         {view.kind === "plugin" ? (
@@ -95,4 +101,3 @@ export default function App() {
     </div>
   );
 }
-

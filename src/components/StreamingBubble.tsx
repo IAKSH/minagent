@@ -15,7 +15,9 @@ export default function StreamingBubble({
 }) {
   return (
     <article className="message assistant streaming">
-      <div className="avatar">M</div>
+      <div className="avatar spinning" aria-hidden="true">
+        ✻
+      </div>
       <div className="message-body">
         {showReasoning && reasoning ? (
           <details className="reasoning" open>
@@ -23,7 +25,11 @@ export default function StreamingBubble({
             <pre>{reasoning}</pre>
           </details>
         ) : null}
-        {text ? <Markdown text={text} /> : <span className="typing">…</span>}
+        {text ? (
+          <Markdown text={text} />
+        ) : (
+          <span className="typing">正在生成…</span>
+        )}
         {tools.map((tool) => (
           <ToolCard
             key={tool.id}
@@ -38,4 +44,3 @@ export default function StreamingBubble({
     </article>
   );
 }
-

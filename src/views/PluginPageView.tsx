@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import Icon from "../components/Icon";
 import Markdown from "../components/Markdown";
 import { prettyJson } from "../lib/ipc";
 import type { JsPage, PluginsController } from "../lib/usePlugins";
@@ -295,8 +296,13 @@ export default function PluginPageView({
   return (
     <section className="view">
       <header className="view-header">
-        <button type="button" className="icon-btn menu-btn" onClick={onOpenSidebar}>
-          ☰
+        <button
+          type="button"
+          className="icon-btn menu-btn"
+          aria-label="打开侧边栏"
+          onClick={onOpenSidebar}
+        >
+          <Icon name="menu" size={18} />
         </button>
         <div className="view-title">
           <strong>{title}</strong>
@@ -340,4 +346,3 @@ export default function PluginPageView({
     </section>
   );
 }
-

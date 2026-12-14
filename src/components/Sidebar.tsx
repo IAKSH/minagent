@@ -1,8 +1,11 @@
+import Icon from "./Icon";
+import SlotItems from "./SlotItems";
+import ThemeToggle from "./ThemeToggle";
 import { formatTime, truncate } from "../lib/format";
 import type { AgentController } from "../lib/useAgent";
 import type { PluginsController } from "../lib/usePlugins";
+import type { Theme } from "../lib/useTheme";
 import type { View } from "../types";
-import SlotItems from "./SlotItems";
 
 interface Props {
   agent: AgentController;
@@ -11,7 +14,17 @@ interface Props {
   navigate: (view: View) => void;
   open: boolean;
   onClose: () => void;
+  theme: Theme;
+  onToggleTheme: () => void;
 }
+
+const navItems = [
+  { kind: "chat", label: "聊天", icon: "chat" },
+  { kind: "skills", label: "技能", icon: "sparkle" },
+  { kind: "plugins", label: "插件", icon: "plug" },
+  { kind: "mcp", label: "MCP", icon: "server" },
+  { kind: "settings", label: "设置", icon: "sliders" },
+] as const;
 
 export default function Sidebar({
   agent,
@@ -20,6 +33,8 @@ export default function Sidebar({
   navigate,
   open,
   onClose,
+  theme,
+  onToggleTheme,
 }: Props) {
   const readyPlugins = new Set(
     plugins.plugins
@@ -49,11 +64,20 @@ export default function Sidebar({
 
   return (
     <>
-      {open ? <button type="button" className="sidebar-backdrop" onClick={onClose} /> : null}
+      {open ? (
+        <button
+          type="button"
+          className="sidebar-backdrop"
+          aria-label="关闭侧边栏"
+          onClick={onClose}
+        />
+      ) : null}
       <aside className={`sidebar ${open ? "open" : ""}`}>
         <div className="brand">
-          <span className="brand-logo">M</span>
-          <div>
+          <span className="brand-logo" aria-hidden="true">
+            ✻
+          </span>
+          <div className="brand-text">
             <strong>MinAgent</strong>
             <small>本地 Agent 框架</small>
           </div>
@@ -68,121 +92,124 @@ export default function Sidebar({
             navigate({ kind: "chat" });
           }}
         >
-          + 新会话
+          <Icon name="plus" size={15} />
+          新会话
         </button>
 
-        <nav className="nav">
-          {(
-            [
-              ["chat", "聊天"],
-              ["skills", "技能"],
-              ["plugins", "插件"],
-              ["mcp", "MCP"],
-              ["settings", "设置"],
-            ] as const
-          ).map(([kind, label]) => (
+        <nav className="nav" aria-label="主导航">
+          {navItems.map(({ kind, label, icon }) => (
             <button
               key={kind}
               type="button"
               className={`nav-item ${view.kind === kind ? "active" : ""}`}
+              aria-current={view.kind === kind ? "page" : undefined}
               onClick={() => navigate({ kind })}
             >
-              {label}
+              <Icon name={icon} size={15} />
+              <span>{label}</span>
             </button>
           ))}
         </nav>
 
-        <div className="section-title">会话</div>
-        <div className="session-list">
-          {agent.sessions.length === 0 ? (
-            <div className="empty-hint">暂无会话</div>
-          ) : (
-            agent.sessions.map((session) => (
-              <div
-                key={session.id}
-                className={`session-item ${
-                  agent.session?.id === session.id ? "active" : ""
-                }`}
-              >
-                <button
-                  type="button"
-                  className="session-main"
-                  disabled={agent.busy}
-                  onClick={() => {
-                    agent.selectSession(session.id).catch(() => undefined);
-                    navigate({ kind: "chat" });
-                  }}
-                >
-                  <span className="session-title">
-                    {truncate(session.title, 28)}
-                  </span>
-                  <span className="session-meta">
-                    {session.message_count} 条 · {formatTime(session.updated_at)}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  title="重命名"
-                  disabled={agent.busy}
-                  onClick={() => {
-                    const title = window.prompt("会话名称", session.title);
-                    if (title !== null) {
-                      agent.renameSession(session.id, title).catch(() => undefined);
-                    }
-                  }}
-                >
-                  ✎
-                </button>
-                <button
-                  type="button"
-                  className="icon-btn danger"
-                  title="删除"
-                  disabled={agent.busy}
-                  onClick={() => {
-                    if (window.confirm(`删除会话「${session.title}」？`)) {
-                      agent.deleteSession(session.id).catch(() => undefined);
-                    }
-                  }}
-                >
-                  ×
-                </button>
-              </div>
-            ))
-          )}
-        </div>
-
-        {pluginPages.length > 0 ? (
-          <>
-            <div className="section-title">插件页面</div>
-            <div className="plugin-pages">
-              {pluginPages.map((page) => (
-                <button
-                  key={`${page.pluginId}:${page.pageId}:${page.js}`}
-                  type="button"
-                  className={`page-item ${
-                    view.kind === "plugin" &&
-                    view.pluginId === page.pluginId &&
-                    view.pageId === page.pageId
-                      ? "active"
-                      : ""
+        <div className="sidebar-scroll">
+          <div className="section-title">会话</div>
+          <div className="session-list">
+            {agent.sessions.length === 0 ? (
+              <div className="empty-hint">暂无会话</div>
+            ) : (
+              agent.sessions.map((session) => (
+                <div
+                  key={session.id}
+                  className={`session-item ${
+                    agent.session?.id === session.id ? "active" : ""
                   }`}
-                  onClick={() =>
-                    navigate({
-                      kind: "plugin",
-                      pluginId: page.pluginId,
-                      pageId: page.pageId,
-                      js: page.js,
-                    })
-                  }
                 >
-                  <span>{page.title}</span>
-                  <small>{page.pluginId}</small>
-                </button>
-              ))}
-            </div>
-          </>
-        ) : null}
+                  <button
+                    type="button"
+                    className="session-main"
+                    disabled={agent.busy}
+                    onClick={() => {
+                      agent.selectSession(session.id).catch(() => undefined);
+                      navigate({ kind: "chat" });
+                    }}
+                  >
+                    <span className="session-title">
+                      {truncate(session.title, 28)}
+                    </span>
+                    <span className="session-meta">
+                      {session.message_count} 条 · {formatTime(session.updated_at)}
+                    </span>
+                  </button>
+                  <div className="session-tools">
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title="重命名"
+                      aria-label="重命名会话"
+                      disabled={agent.busy}
+                      onClick={() => {
+                        const title = window.prompt("会话名称", session.title);
+                        if (title !== null) {
+                          agent
+                            .renameSession(session.id, title)
+                            .catch(() => undefined);
+                        }
+                      }}
+                    >
+                      <Icon name="pencil" size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn danger"
+                      title="删除"
+                      aria-label="删除会话"
+                      disabled={agent.busy}
+                      onClick={() => {
+                        if (window.confirm(`删除会话「${session.title}」？`)) {
+                          agent.deleteSession(session.id).catch(() => undefined);
+                        }
+                      }}
+                    >
+                      <Icon name="trash" size={14} />
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+
+          {pluginPages.length > 0 ? (
+            <>
+              <div className="section-title">插件页面</div>
+              <div className="plugin-pages">
+                {pluginPages.map((page) => (
+                  <button
+                    key={`${page.pluginId}:${page.pageId}:${page.js}`}
+                    type="button"
+                    className={`page-item ${
+                      view.kind === "plugin" &&
+                      view.pluginId === page.pluginId &&
+                      view.pageId === page.pageId
+                        ? "active"
+                        : ""
+                    }`}
+                    onClick={() =>
+                      navigate({
+                        kind: "plugin",
+                        pluginId: page.pluginId,
+                        pageId: page.pageId,
+                        js: page.js,
+                      })
+                    }
+                  >
+                    <span>{page.title}</span>
+                    <small>{page.pluginId}</small>
+                  </button>
+                ))}
+              </div>
+            </>
+          ) : null}
+        </div>
 
         <div className="sidebar-footer">
           <SlotItems
@@ -191,13 +218,15 @@ export default function Sidebar({
             navigate={navigate}
             compact
           />
-          <div className="status-line">
-            <span className={`status-dot ${agent.busy ? "busy" : ""}`} />
-            {agent.busy ? "运行中…" : agent.session ? "就绪" : "初始化…"}
+          <div className="sidebar-footer-row">
+            <div className="status-line">
+              <span className={`status-dot ${agent.busy ? "busy" : ""}`} />
+              {agent.busy ? "运行中…" : agent.session ? "就绪" : "初始化…"}
+            </div>
+            <ThemeToggle theme={theme} onToggle={onToggleTheme} />
           </div>
         </div>
       </aside>
     </>
   );
 }
-

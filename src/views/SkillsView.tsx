@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 
+import Icon from "../components/Icon";
 import { formatNumber, sourceLabel } from "../lib/format";
 import { api, errorMessage } from "../lib/ipc";
 import type { PluginsController } from "../lib/usePlugins";
@@ -129,8 +130,13 @@ export default function SkillsView({ plugins, onOpenSidebar }: Props) {
   return (
     <section className="view">
       <header className="view-header">
-        <button type="button" className="icon-btn menu-btn" onClick={onOpenSidebar}>
-          ☰
+        <button
+          type="button"
+          className="icon-btn menu-btn"
+          aria-label="打开侧边栏"
+          onClick={onOpenSidebar}
+        >
+          <Icon name="menu" size={18} />
         </button>
         <div className="view-title">
           <strong>技能</strong>
@@ -195,7 +201,7 @@ export default function SkillsView({ plugins, onOpenSidebar }: Props) {
                     remove(skill.name).catch(() => undefined);
                   }}
                 >
-                  ×
+                  <Icon name="close" size={14} />
                 </button>
               </div>
             ))
@@ -240,4 +246,3 @@ export default function SkillsView({ plugins, onOpenSidebar }: Props) {
     </section>
   );
 }
-

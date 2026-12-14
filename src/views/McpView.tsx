@@ -1,5 +1,6 @@
 import { useState } from "react";
 
+import Icon from "../components/Icon";
 import { errorMessage } from "../lib/ipc";
 import type { McpController } from "../lib/useMcp";
 import type {
@@ -175,8 +176,13 @@ export default function McpView({ mcp, onOpenSidebar }: Props) {
   return (
     <section className="view">
       <header className="view-header">
-        <button type="button" className="icon-btn menu-btn" onClick={onOpenSidebar}>
-          ☰
+        <button
+          type="button"
+          className="icon-btn menu-btn"
+          aria-label="打开侧边栏"
+          onClick={onOpenSidebar}
+        >
+          <Icon name="menu" size={18} />
         </button>
         <div className="view-title">
           <strong>MCP</strong>
@@ -450,4 +456,3 @@ export default function McpView({ mcp, onOpenSidebar }: Props) {
     </section>
   );
 }
-

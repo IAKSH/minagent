@@ -1,5 +1,6 @@
 import { useState } from "react";
 
+import Icon from "../components/Icon";
 import type { PluginsController } from "../lib/usePlugins";
 import type { AppInfo, PluginInfo, PluginStatus, View } from "../types";
 
@@ -50,8 +51,13 @@ export default function PluginsView({
   return (
     <section className="view">
       <header className="view-header">
-        <button type="button" className="icon-btn menu-btn" onClick={onOpenSidebar}>
-          ☰
+        <button
+          type="button"
+          className="icon-btn menu-btn"
+          aria-label="打开侧边栏"
+          onClick={onOpenSidebar}
+        >
+          <Icon name="menu" size={18} />
         </button>
         <div className="view-title">
           <strong>插件</strong>
@@ -173,4 +179,3 @@ export default function PluginsView({
     </section>
   );
 }
-

@@ -1,6 +1,8 @@
 import { useState } from "react";
+
 import { truncate } from "../lib/format";
 import { prettyJson } from "../lib/ipc";
+import Icon from "./Icon";
 
 export default function ToolCard({
   name,
@@ -21,14 +23,21 @@ export default function ToolCard({
   const status = running ? "运行中" : ok === false ? "失败" : "完成";
   return (
     <div className={`tool-card ${running ? "running" : ok === false ? "failed" : "ok"}`}>
-      <button type="button" className="tool-head" onClick={() => setOpen((value) => !value)}>
+      <button
+        type="button"
+        className="tool-head"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+      >
         <span className="tool-dot" />
         <span className="tool-name">{name}</span>
         <span className="tool-status">{status}</span>
         {durationMs !== undefined ? (
           <span className="tool-duration">{durationMs} ms</span>
         ) : null}
-        <span className="tool-chevron">{open ? "▴" : "▾"}</span>
+        <span className="tool-chevron">
+          <Icon name={open ? "chevron-up" : "chevron-down"} size={13} />
+        </span>
       </button>
       {open ? (
         <div className="tool-body">
@@ -45,4 +54,3 @@ export default function ToolCard({
     </div>
   );
 }
-

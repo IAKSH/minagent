@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 
+import Icon from "../components/Icon";
 import SlotItems from "../components/SlotItems";
 import { api, errorMessage } from "../lib/ipc";
 import type { AgentController } from "../lib/useAgent";
 import type { PluginsController } from "../lib/usePlugins";
+import type { Theme } from "../lib/useTheme";
 import type { Config, View } from "../types";
 
 function clone<T>(value: T): T {
@@ -15,6 +17,8 @@ interface Props {
   plugins: PluginsController;
   navigate: (view: View) => void;
   onOpenSidebar: () => void;
+  theme: Theme;
+  onSetTheme: (theme: Theme) => void;
 }
 
 export default function SettingsView({
@@ -22,6 +26,8 @@ export default function SettingsView({
   plugins,
   navigate,
   onOpenSidebar,
+  theme,
+  onSetTheme,
 }: Props) {
   const [draft, setDraft] = useState<Config | null>(null);
   const [extraBody, setExtraBody] = useState("");
@@ -97,8 +103,13 @@ export default function SettingsView({
   return (
     <section className="view settings-view">
       <header className="view-header">
-        <button type="button" className="icon-btn menu-btn" onClick={onOpenSidebar}>
-          ☰
+        <button
+          type="button"
+          className="icon-btn menu-btn"
+          aria-label="打开侧边栏"
+          onClick={onOpenSidebar}
+        >
+          <Icon name="menu" size={18} />
         </button>
         <div className="view-title">
           <strong>设置</strong>
@@ -140,6 +151,62 @@ export default function SettingsView({
 
       {draft ? (
         <div className="settings-body">
+          <section className="settings-section appearance-section">
+            <div className="section-head">
+              <h3>外观</h3>
+              <span className="section-note">一键切换，立即生效</span>
+            </div>
+            <div className="theme-options" role="radiogroup" aria-label="主题模式">
+              {(
+                [
+                  {
+                    mode: "light",
+                    icon: "sun",
+                    name: "日间模式",
+                    desc: "暖白底色，适合白天与明亮环境",
+                  },
+                  {
+                    mode: "dark",
+                    icon: "moon",
+                    name: "夜间模式",
+                    desc: "深色界面，适合夜间与低光环境",
+                  },
+                ] as const
+              ).map(({ mode, icon, name, desc }) => (
+                <button
+                  key={mode}
+                  type="button"
+                  role="radio"
+                  aria-checked={theme === mode}
+                  className={`theme-option ${theme === mode ? "active" : ""}`}
+                  onClick={() => onSetTheme(mode)}
+                >
+                  <span className={`theme-swatch ${mode}`} aria-hidden="true">
+                    <span className="swatch-side" />
+                    <span className="swatch-main">
+                      <i />
+                      <i />
+                      <i />
+                    </span>
+                  </span>
+                  <span className="theme-option-text">
+                    <span className="theme-option-name">
+                      <Icon name={icon} size={14} />
+                      {name}
+                    </span>
+                    <small>{desc}</small>
+                  </span>
+                  <span className="theme-check" aria-hidden="true">
+                    {theme === mode ? <Icon name="check" size={14} /> : null}
+                  </span>
+                </button>
+              ))}
+            </div>
+            <p className="hint">
+              主题偏好保存在本机，下次启动自动应用；未手动切换时跟随系统外观。
+            </p>
+          </section>
+
           <section className="settings-section">
             <h3>Provider（OpenAI 兼容）</h3>
             <label className="form-field">
@@ -477,4 +544,3 @@ export default function SettingsView({
     </section>
   );
 }
-
