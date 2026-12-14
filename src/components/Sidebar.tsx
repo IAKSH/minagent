@@ -21,21 +21,30 @@ export default function Sidebar({
   open,
   onClose,
 }: Props) {
+  const readyPlugins = new Set(
+    plugins.plugins
+      .filter((plugin) => plugin.status === "ready" && !plugin.disabled)
+      .map((plugin) => plugin.id),
+  );
   const pluginPages = [
-    ...Object.entries(plugins.ui).flatMap(([pluginId, state]) =>
-      state.pages.map((page) => ({
-        pluginId,
+    ...Object.entries(plugins.ui)
+      .filter(([pluginId]) => readyPlugins.has(pluginId))
+      .flatMap(([pluginId, state]) =>
+        state.pages.map((page) => ({
+          pluginId,
+          pageId: page.id,
+          title: page.title,
+          js: false,
+        })),
+      ),
+    ...plugins.jsPages
+      .filter((page) => readyPlugins.has(page.pluginId))
+      .map((page) => ({
+        pluginId: page.pluginId,
         pageId: page.id,
         title: page.title,
-        js: false,
+        js: true,
       })),
-    ),
-    ...plugins.jsPages.map((page) => ({
-      pluginId: page.pluginId,
-      pageId: page.id,
-      title: page.title,
-      js: true,
-    })),
   ];
 
   return (

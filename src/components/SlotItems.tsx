@@ -10,7 +10,14 @@ interface Props {
 
 export default function SlotItems({ slot, plugins, navigate, compact }: Props) {
   const declarative = plugins.declarativeSlots(slot);
-  const js = plugins.jsSlots.filter((entry) => entry.slot === slot);
+  const ready = new Set(
+    plugins.plugins
+      .filter((plugin) => plugin.status === "ready" && !plugin.disabled)
+      .map((plugin) => plugin.id),
+  );
+  const js = plugins.jsSlots.filter(
+    (entry) => entry.slot === slot && ready.has(entry.pluginId),
+  );
   if (declarative.length === 0 && js.length === 0) return null;
 
   const run = async (pluginId: string, item: SlotItem) => {

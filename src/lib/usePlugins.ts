@@ -181,6 +181,10 @@ export function usePlugins(): PluginsController {
     if (initialized.current) return;
     initialized.current = true;
     refresh().catch(() => undefined);
+    const timer = window.setTimeout(() => {
+      refresh().catch(() => undefined);
+    }, 1500);
+    return () => window.clearTimeout(timer);
   }, [refresh]);
 
   useEffect(() => {
@@ -257,13 +261,20 @@ export function usePlugins(): PluginsController {
   );
 
   const declarativeSlots = useCallback(
-    (slot: string) =>
-      Object.entries(ui)
+    (slot: string) => {
+      const ready = new Set(
+        plugins
+          .filter((plugin) => plugin.status === "ready" && !plugin.disabled)
+          .map((plugin) => plugin.id),
+      );
+      return Object.entries(ui)
+        .filter(([pluginId]) => ready.has(pluginId))
         .flatMap(([pluginId, state]) =>
           (state.slots[slot] ?? []).map((item) => ({ pluginId, item })),
         )
-        .sort((a, b) => (a.item.order ?? 0) - (b.item.order ?? 0)),
-    [ui],
+        .sort((a, b) => (a.item.order ?? 0) - (b.item.order ?? 0));
+    },
+    [ui, plugins],
   );
 
   return useMemo(
