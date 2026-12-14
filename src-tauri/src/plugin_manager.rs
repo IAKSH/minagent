@@ -174,6 +174,7 @@ pub struct PluginManager {
     scan_errors: Mutex<Vec<PluginScanError>>,
     ui: Arc<Mutex<HashMap<String, PluginUiState>>>,
     disabled: Mutex<HashSet<String>>,
+    timeout_cap_ms: u64,
 }
 
 impl PluginManager {
@@ -187,6 +188,7 @@ impl PluginManager {
             scan_errors: Mutex::new(Vec::new()),
             ui: Arc::new(Mutex::new(HashMap::new())),
             disabled: Mutex::new(disabled),
+            timeout_cap_ms: config.agent.plugin_timeout_ms,
         }
     }
 
@@ -263,7 +265,25 @@ impl PluginManager {
             ui: self.ui.clone(),
             cancel: self.plugin_cancel.clone(),
         });
+        let sentinel = dir.join(".loading");
         let native = if manifest.native.is_some() {
+            if sentinel.exists() {
+                let loaded = LoadedPlugin {
+                    manifest,
+                    native: None,
+                    status: PluginStatus::Error,
+                    error: Some(
+                        "上次插件初始化时崩溃，已跳过。禁用后再启用可重试".to_string(),
+                    ),
+                    ui_source,
+                    disabled: false,
+                };
+                let info = plugin_info(id, &loaded);
+                self.plugins.lock().unwrap().insert(id.to_string(), loaded);
+                emit_plugin_status(&self.app, &info);
+                return;
+            }
+            let _ = std::fs::write(&sentinel, b"loading");
             let info = PluginRuntimeInfo {
                 plugin_dir: dir.display().to_string(),
                 config_dir: self.paths.config_dir.display().to_string(),
@@ -274,7 +294,10 @@ impl PluginManager {
                 arch: std::env::consts::ARCH.to_string(),
             };
             match NativePlugin::load(dir, &manifest, hooks, &info) {
-                Ok(plugin) => Some(Arc::new(plugin)),
+                Ok(plugin) => {
+                    let _ = std::fs::remove_file(&sentinel);
+                    Some(Arc::new(plugin))
+                }
                 Err(error) => {
                     let loaded = LoadedPlugin {
                         manifest,
@@ -395,7 +418,7 @@ impl PluginManager {
                     description: tool.description.clone(),
                     parameters: tool.parameters.clone(),
                     plugin: native.clone(),
-                    timeout_ms: plugin.manifest.timeout_ms,
+                    timeout_ms: plugin.manifest.timeout_ms.min(self.timeout_cap_ms.max(1000)),
                     cancel: self.plugin_cancel.clone(),
                 }));
             }
@@ -452,6 +475,7 @@ impl PluginManager {
 
     fn reload_one_sync(&self, id: &str) -> Result<(), String> {
         let dir = self.paths.plugins_dir.join(id);
+        let _ = std::fs::remove_file(dir.join(".loading"));
         let manifest = PluginManifest::load(&dir).map_err(|error| error.to_string())?;
         let ui_source = manifest
             .ui_source_path(&dir)
@@ -486,7 +510,7 @@ impl PluginManager {
                 .native
                 .clone()
                 .ok_or_else(|| format!("插件 {id} 没有原生实现"))?;
-            (native, plugin.manifest.timeout_ms)
+            (native, plugin.manifest.timeout_ms.min(self.timeout_cap_ms.max(1000)))
         };
         self.plugin_cancel.store(false, Ordering::SeqCst);
         let tool_name = tool.to_string();
