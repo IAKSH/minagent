@@ -24,7 +24,7 @@
 - Gradle 9.9.2（`tools/gradle`）
 - `CI=true pnpm tauri android build --debug --apk` 成功，产物：
   `src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk`
-  （package `dev.minagent.app`，targetSdk 37，四种 ABI；debug 符号未剥离时约 625MB）
+  （package `dev.minagent.app`，targetSdk 37，四种 ABI，约 133MB；debug 符号未剥离时约 625MB）
 - 注意事项：
   - SDK 包名是 `platforms;android-37.0`，Tauri 模板 `compileSdk = 37` 却查找 `platforms/android-37`，需 `ln -sfn android-37.0 platforms/android-37`。
   - 只能设置 `ANDROID_USER_HOME`；同时设置 `ANDROID_SDK_HOME` 会让 AGP 报 preferences 路径冲突。

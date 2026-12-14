@@ -357,6 +357,8 @@ pnpm build
 bash scripts/check-tauri-nodeps.sh   # 无 GTK/WebKit 开发包时的编译检查（不链接）
 ```
 
+Android debug APK 已在本地工具链验证：`dist-artifacts/minagent-android-debug.apk`（arm64-v8a / armeabi-v7a / x86 / x86_64）。
+
 本仓库在无 GUI 的容器中完成：core/插件单元测试、真实 dlopen 示例插件、前端类型检查与构建、Tauri 层 `cargo check`，并成功产出 Android debug APK（四种 ABI）。桌面实际运行需要在有 WebKit/GTK 开发包的机器上执行 `pnpm tauri dev`。
 
 ## 已知限制 / 后续
