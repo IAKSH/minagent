@@ -1,0 +1,331 @@
+# MinAgent
+
+一个精简的本地 Agent 框架：Tauri 2 + React 19 + Rust，可运行在 Linux、Windows、Android。
+
+## 功能
+
+- **OpenAI 兼容 API**：Chat Completions + SSE 流式输出，支持 `base_url`、`extra_body`、`reasoning_effort`。
+- **Agent 循环**：多轮工具调用、可取消、可重试、逐 checkpoint 落盘。
+- **工具**：`run_command`（Linux/Android `sh -c`，Windows `cmd /C`）、`read_file`、`write_file`、`list_dir`、`load_skill`。
+- **上下文管理**：token 估算与精确 usage 双轨统计、阈值自动压缩、手动压缩、压缩记录。
+- **思维链**：解析 `reasoning_content` / `reasoning` 与 `<thinking>` 标签，流式展示、可折叠、不回传。
+- **Skills**：`SKILL.md` 渐进披露（目录常驻提示、正文按需加载），支持新建/编辑/删除/启停。
+- **原生插件**：运行时加载 `.so` / `.dll`（C ABI + JSON），插件可建线程/子进程；通过声明式 JSON UI 或可选 `ui.js` 新建页面、注入 UI 插槽。
+- **多平台 UI**：响应式聊天界面、深色主题、移动端抽屉布局。
+
+## 快速开始
+
+### 通用
+
+```bash
+pnpm install
+pnpm build           # 类型检查 + 前端构建
+pnpm tauri dev       # 开发运行（需要系统依赖）
+pnpm tauri build     # 打包
+```
+
+### Linux（Fedora）
+
+```bash
+sudo dnf install webkit2gtk4.1-devel openssl-devel curl wget file \
+  libappindicator-gtk3-devel librsvg2-devel libxdo-devel
+sudo dnf group install "c-development"
+
+pnpm install
+pnpm tauri dev
+```
+
+Debian/Ubuntu 对应包：`libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev`。
+
+### Windows
+
+需要 Visual Studio Build Tools（C++ 桌面开发）、WebView2 运行时（Windows 10/11 通常自带）和 Rust MSVC 工具链：
+
+```powershell
+pnpm install
+pnpm tauri dev
+```
+
+### Android
+
+前置：JDK 17+（Gradle 9.9.2 可运行 Java ≤26）、Android SDK Platform 37、Build-Tools 37.0.0、NDK `29.0.13846066`、`rustup` 与 Android targets。Tauri 2.13.1 的模板使用 Gradle 9.9.2 / AGP 9.5.2 / compileSdk 37，CLI 固定期望 NDK `29.0.13846066`。
+
+```bash
+# Android targets
+rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android
+
+export ANDROID_HOME="$HOME/Android/Sdk"
+export NDK_HOME="$ANDROID_HOME/ndk/29.0.13846066"
+export JAVA_HOME="/path/to/jdk"          # 可选，未设置时使用 PATH 上的 java
+
+# 首次：生成 android 工程
+CI=true pnpm tauri android init
+
+# debug APK
+CI=true pnpm tauri android build --debug --apk
+```
+
+产物在 `src-tauri/gen/android/app/build/outputs/apk/`。本仓库的 `scripts/android-env.sh` 可导出本地工具链变量，`scripts/build-plugin-android.sh` 可交叉编译示例插件。
+
+Fedora 44 官方源只有 `java-25-openjdk-devel`、`rustup`、`android-tools`，**没有** Android SDK/NDK，需要从 Google 下载（`commandlinetools-linux-*_latest.zip` + `sdkmanager` 安装上面的版本）。无 root 环境可以参考计划中的本地工具链步骤，把所有组件放进 `./tools/`。
+
+## 配置
+
+配置文件位于应用配置目录（`app_info` 命令/设置页会显示实际路径）：
+
+- Linux：`~/.config/dev.minagent.app/config.json`
+- Windows：`%APPDATA%\dev.minagent.app\config.json`
+- Android：应用私有配置目录
+
+```json
+{
+  "version": 1,
+  "provider": {
+    "base_url": "https://api.openai.com/v1",
+    "api_key": "",
+    "model": "gpt-4o-mini",
+    "temperature": 0.7,
+    "max_output_tokens": 4096,
+    "reasoning_effort": null,
+    "extra_body": null,
+    "include_usage": true
+  },
+  "context": {
+    "context_window": 128000,
+    "compression_threshold": 0.8,
+    "keep_recent_messages": 8,
+    "summary_max_tokens": 1024
+  },
+  "agent": {
+    "max_iterations": 25,
+    "max_tool_output_chars": 20000,
+    "shell_timeout_secs": 120,
+    "plugin_timeout_ms": 60000
+  },
+  "ui": { "show_reasoning": true, "thinking_tags": true },
+  "skills_disabled": [],
+  "plugins_disabled": [],
+  "workspace": null
+}
+```
+
+- `api_key` 明文保存在本机；留空时回退环境变量 `OPENAI_API_KEY`。
+- `extra_body` 会浅合并进请求体，用于 `enable_thinking` 等厂商参数。
+- 修改工作区只影响新会话。
+
+## 上下文压缩与统计
+
+- 估算：ASCII ≈ 3.6 字符/token，CJK 按 1 token/字；消息、工具 schema 都计入。
+- 触发：`估算 > (context_window - max_output_tokens) * compression_threshold`。
+- 压缩：保留最近 N 条消息，把更早历史交给同一模型总结为一段摘要；不拆散 assistant tool_calls 与其 tool 结果；失败时使用占位摘要并提示。
+- 统计面板：估算/精确 prompt tokens、累计用量、消息数、工具调用数、压缩次数与消耗。
+
+## 原生插件
+
+### 目录结构
+
+```
+plugins/<id>/
+  plugin.json
+  ui.js                                  # 可选，单文件 ESM
+  native/linux/x86_64/lib<name>.so
+  native/windows/x86_64/<name>.dll
+  native/android/arm64-v8a/lib<name>.so
+  skills/.../SKILL.md                    # 可选
+```
+
+Linux 插件目录默认 `~/.config/dev.minagent.app/plugins/`，Windows 为 `%APPDATA%\dev.minagent.app\plugins\`，Android 见设置页。
+
+### plugin.json
+
+```json
+{
+  "id": "native-hello",
+  "name": "原生插件示例",
+  "version": "0.1.0",
+  "description": "演示线程、子进程、声明式 UI 与 ui.js",
+  "native": { "library": "native_hello", "dir": "native" },
+  "tools": [
+    {
+      "name": "benchmark",
+      "description": "在子线程中运行基准并推送进度",
+      "parameters": {
+        "type": "object",
+        "properties": { "rounds": { "type": "integer" } },
+        "additionalProperties": false
+      }
+    }
+  ],
+  "ui": { "module": "index.js" },
+  "skills": [],
+  "timeout_ms": 30000
+}
+```
+
+校验规则：`id` 为 `[a-z0-9][a-z0-9_-]{1,31}`；工具名 `[a-z0-9_]{1,40}`；工具 `parameters` 必须是 `type: "object"` 的 JSON Schema；`native.dir`、`ui.module`、`skills` 必须是插件内相对路径；库文件上限 64MB，ui.js 上限 256KB。
+
+库路径按当前平台/架构解析：`native/<linux|windows|android>/<x86_64|aarch64|armv7|x86 或 Android ABI>/...`。
+
+### C ABI v1
+
+头文件：`crates/plugin-abi/include/minagent_plugin.h`，Rust 侧结构定义见 `crates/plugin-abi/src/lib.rs`：
+
+```c
+typedef struct MinagentHostApi {
+  uint32_t abi_version;
+  void *user_data;
+  void (*log)(void *ud, int level, const char *msg_utf8);
+  void (*ui)(void *ud, const char *event_json_utf8);
+  int  (*is_cancelled)(void *ud);
+} MinagentHostApi;
+
+uint32_t minagent_plugin_abi_version(void);
+int32_t  minagent_plugin_init(const MinagentHostApi *host, const char *info_json);
+int32_t  minagent_plugin_invoke(const char *tool, const char *args_json,
+                                char *out, size_t out_cap, size_t *out_len);
+int32_t  minagent_plugin_shutdown(void);
+```
+
+返回码：`0` 成功、`1` 工具错误、`2` 缓冲不足（宿主扩容重试）、`3` 未知工具、`4` 内部错误/panic。字符串统一 UTF-8 JSON；不跨边界传递 Rust 类型。
+
+### 用 Rust 写插件
+
+依赖 `crates/plugin-sdk`：
+
+```rust
+use minagent_plugin_sdk::{export, Host, Info, Plugin, Value};
+
+#[derive(Default)]
+struct MyPlugin { host: Option<Host> }
+
+impl Plugin for MyPlugin {
+    fn init(&mut self, host: &Host, _info: &Info) -> Result<(), String> {
+        self.host = Some(*host);
+        host.ui(minagent_plugin_sdk::json!({
+            "op": "set_page",
+            "page": { "id": "home", "title": "我的插件", "widgets": [
+                { "type": "markdown", "markdown": "你好" },
+                { "type": "button", "label": "运行", "tool": "hello" }
+            ]}
+        }));
+        Ok(())
+    }
+
+    fn invoke(&mut self, tool: &str, _args: Value) -> Result<Value, String> {
+        match tool {
+            "hello" => Ok(minagent_plugin_sdk::json!({ "msg": "hi" })),
+            other => Err(format!("未知工具: {other}")),
+        }
+    }
+}
+
+export!(MyPlugin);
+```
+
+完整示例：`examples/plugins/native-hello`（子线程进度、子进程 `uname`/`ver`、声明式页面、ui.js 页面、插槽）。
+
+构建与安装：
+
+```bash
+bash scripts/build-plugin-linux.sh
+bash scripts/install-plugin.sh          # 复制到 ~/.config/dev.minagent.app/plugins/
+# 或手动复制到设置页显示的插件目录，然后重启应用或点“刷新”
+```
+
+### 声明式 UI 协议
+
+插件通过 `host.ui(json)` 推送（任意线程）：
+
+| op | 字段 |
+|---|---|
+| `set_page` | `page: {id, title, widgets[]}` |
+| `remove_page` | `page_id` |
+| `set_slot` | `slot`, `items[]` |
+| `set_status` | `text` |
+| `notify` | `level: info/warn/error`, `message` |
+
+组件：`text`、`markdown`、`table`、`list`、`kv`、`form`、`button`、`progress`。
+
+插槽：`sidebar_footer`、`chat_header`、`message_actions`、`composer_toolbar`、`settings_sections`、`status_bar`。
+
+表单提交会调用 `plugin_action(plugin_id, submit.tool, { ...submit.args, values })`；按钮同理。单次更新上限 128KB，页面最多 32 个，每页组件最多 200 个。
+
+### 可选 ui.js
+
+`ui.js` 在主 WebView 上下文执行（受信任代码），导出 `register(ui)`：
+
+```js
+export function register(ui) {
+  ui.setPage({
+    id: "custom",
+    title: "自定义页",
+    mount(el, page) {
+      el.innerHTML = `<button>调用原生</button><pre></pre>`;
+      const button = el.querySelector("button");
+      const output = el.querySelector("pre");
+      const onClick = async () => {
+        output.textContent = JSON.stringify(await page.invokeNative("hello", {}), null, 2);
+      };
+      button.addEventListener("click", onClick);
+      return () => button.removeEventListener("click", onClick);
+    },
+  });
+  ui.addSlot("chat_header", { id: "demo", label: "插件按钮", onClick: () => ui.notify("hi") });
+}
+```
+
+API：`setPage / removePage / addSlot / removeSlot / notify / setStatus / invokeNative / onEvent`。
+
+### 安全与生命周期
+
+- 原生插件与应用同进程，拥有应用全部权限（文件/网络/进程），**无沙盒**；插件崩溃会导致应用退出。
+- 动态库加载后不会在运行期卸载；禁用插件只阻止新调用，更新插件需重启应用。
+- Android：动态加载文件会先置为只读（targetSdk ≥34 要求），插件按 ABI 编译，16KB 页对齐；Google Play 对动态加载可执行代码有政策限制，侧载/开发版不受影响。
+- Windows：DLL 必须与主程序同为 x64 + MSVC；Linux：需与目标发行版 glibc 兼容。
+
+## 架构
+
+```
+React UI ──invoke──▶ Tauri 命令层 ──▶ minagent-core
+   ▲                     │ 状态/路径/事件        ├─ LLM / Agent 循环
+   │                     ├─ plugin-manager       ├─ 工具 / 上下文 / 技能
+   │                     └─ plugin-host          └─ 会话/存储
+   └── agent://event ────┘
+原生插件 .so/.dll ◀── C ABI v1 + JSON ──▶ plugin-host
+```
+
+```
+crates/agent-core      纯 Rust：LLM 客户端、Agent、工具、上下文、技能、存储
+crates/plugin-abi      C ABI 结构、UI JSON 类型与校验
+crates/plugin-sdk      Rust 插件 SDK 与 export! 宏
+crates/plugin-host     动态库加载、manifest、UI 回调解析
+src-tauri              命令、状态、事件、插件管理
+src                    React UI
+examples/plugins       原生插件示例
+```
+
+## 验证
+
+```bash
+export CARGO_HOME="$PWD/.cargo-home"
+cargo test -p minagent-core -p minagent-plugin-abi -p minagent-plugin-sdk -p minagent-plugin-host
+bash scripts/build-plugin-linux.sh
+MINAGENT_PLUGIN_DIR="$PWD/examples/plugins/native-hello" \
+  cargo test -p minagent-plugin-host --test load_example -- --ignored
+pnpm build
+bash scripts/check-tauri-nodeps.sh   # 无 GTK/WebKit 开发包时的编译检查（不链接）
+```
+
+本仓库在无 GUI 的容器中完成：core/插件单元测试、真实 dlopen 示例插件、前端类型检查与构建、Tauri 层 `cargo check`。桌面实际运行、Android APK 需要在有对应系统依赖的机器上执行上述命令。
+
+## 已知限制 / 后续
+
+- 无沙盒、无命令审批、无插件签名；仅适合可信本地环境。
+- 原生插件同进程运行，无崩溃隔离；后续可加桌面端子进程宿主。
+- 工具按顺序执行，未并行；未实现 MCP / 子 agent / 多模态 / Responses API。
+- Android 应用内插件安装器未实现；当前通过 adb/开发脚本或构建期预置。
+- 前端无单元测试；桌面 UI 需人工验收。
+
+## 参考
+
+设计参考：OpenAI Codex CLI 的 agent loop 与 compaction、Claude Code Skills 的 `SKILL.md` 渐进披露、OpenClaw 的插件能力模型、Goose/oi-kit 的 Rust 分层、Quill 的 Tauri Agent 形态、Tauri v2 移动端文档、Android 动态代码加载与 SELinux 执行机制说明。所有代码为原创实现，未复制第三方源码。
