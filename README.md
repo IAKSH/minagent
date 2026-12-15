@@ -12,7 +12,21 @@
 - **Skills**：`SKILL.md` 渐进披露（目录常驻提示、正文按需加载），支持新建/编辑/删除/启停。
 - **原生插件**：运行时加载 `.so` / `.dll`（C ABI + JSON），插件可建线程/子进程；通过声明式 JSON UI 或可选 `ui.js` 新建页面、注入 UI 插槽。
 - **MCP 客户端**：连接 stdio 或 Streamable HTTP 的 MCP 服务器，自动发现并把 MCP 工具并入 Agent 工具表。
-- **多平台 UI**：响应式聊天界面、Claude Code 风格的日间/夜间双主题（设置页一键切换）、移动端抽屉布局。
+- **多平台 UI**：响应式聊天界面、Claude Code 风格的日间/夜间双主题（设置页一键切换）、移动端抽屉布局；Android 上适配状态栏/导航栏/刘海安全区与输入法、硬件返回键（关抽屉/灯箱/回聊天页）、触控友好的按钮与输入框。
+- **对话渲染**：Markdown/GFM + KaTeX 数学公式；图片、视频、音频内联展示（远程 URL 或本机路径），图片可点击放大。
+- **附件上传**：输入框可添加文件（最多 8 个、单个 ≤ 20 MB），图片/视频/音频在消息中直接预览，其它文件显示文件条；文件保存在工作区 `.minagent/uploads/<会话 ID>/`，发送给模型的消息末尾会列出附件名称、类型、大小与本机路径，Agent 可用 `read_file` 等工具读取。
+
+### 对话内容渲染
+
+> 附件：输入框左下角的回形针按钮（或直接粘贴文件/图片）可添加最多 8 个、单个不超过 20 MB 的文件。上传的文件保存在 `<工作区>/.minagent/uploads/<会话 ID>/<随机前缀>-<原文件名>`。模型收到的用户消息正文不变，末尾会追加「用户上传的附件」说明（名称、类型、大小、路径）；文本文件可用 `read_file` 读取，图片/视频等二进制文件目前无法被模型直接看到（无多模态输入）。
+
+`src/components/Markdown.tsx` 负责渲染用户与 assistant 消息：
+
+- GFM（表格、任务列表、删除线……）+ KaTeX（`$行内$`、`$$块级$$`），公式不合法时以红色错误样式展示，不会中断渲染；
+- `![alt](path)`、单独成行的视频/音频链接、`<video src=... controls>` 都会渲染成对应媒体元素；
+- 本机路径按会话工作区解析（支持 `~`、`file://`、相对路径与 `%20` 转义），先由 `minagent_core::media` 校验；桌面端经 loopback 媒体服务（`127.0.0.1` 随机端口 + 随机 token）提供，视频支持 Range 请求、可拖动进度条；Android release 禁止 cleartext HTTP，因此走 Tauri asset 协议（`http://asset.localhost`）；
+- 只有整段内容就是一个 `<img>` / `<video>` / `<audio>` 标签时才会解析 HTML，其余 HTML 仍按文本展示（不启用 raw HTML 渲染）；
+- 本地视频依赖 WebView 的解码能力：Linux 需要系统安装 GStreamer 解码插件（如 `gstreamer1-plugins-bad-free` / `gstreamer1-plugins-good`），Android/iOS/Windows 使用系统内置解码器；无法播放时会降级为文件提示。
 
 ## 快速开始
 
@@ -86,11 +100,11 @@ unset ANDROID_SDK_HOME                    # 只保留 ANDROID_USER_HOME，避免
 # 首次：生成 android 工程
 CI=true pnpm tauri android init
 
-# debug APK
-CI=true pnpm tauri android build --debug --apk
+# 打补丁并构建 debug APK（会复制到 dist-artifacts/minagent-android-debug.apk）
+bash scripts/android-build.sh
 ```
 
-产物在 `src-tauri/gen/android/app/build/outputs/apk/`。本仓库的 `scripts/android-env.sh` 可导出本地工具链变量，`scripts/build-plugin-android.sh` 可交叉编译示例插件。
+产物在 `src-tauri/gen/android/app/build/outputs/apk/`。`scripts/android-build.sh` 会先调用 `scripts/patch-android.sh` 给生成的 `MainActivity.kt` 打补丁：Tauri 默认 edge-to-edge，而 Android WebView 140 之前不提供可靠的 `env(safe-area-inset-*)`，所以由原生层按 WindowInsets 留出状态栏、导航栏、刘海和输入法空间，并用 `MinAgentNative` JS 桥同步应用内主题。**如果你手动跑 `pnpm tauri android build`，请先执行 `bash scripts/patch-android.sh`**，否则顶部会和状态栏重叠。本仓库的 `scripts/android-env.sh` 可导出本地工具链变量，`scripts/build-plugin-android.sh` 可交叉编译示例插件。
 
 Fedora 44 官方源只有 `java-25-openjdk-devel`、`rustup`、`android-tools`，**没有** Android SDK/NDK，需要从 Google 下载（`commandlinetools-linux-*_latest.zip` + `sdkmanager` 安装上面的版本）。
 
@@ -129,7 +143,7 @@ export NDK_HOME="$ANDROID_HOME/ndk/29.0.13846066"
 export GRADLE_USER_HOME="$PWD/tools/gradle"
 unset ANDROID_SDK_HOME
 CI=true pnpm tauri android init
-CI=true pnpm tauri android build --debug --apk
+bash scripts/android-build.sh
 ```
 
 
@@ -451,7 +465,7 @@ Android debug APK 已在本地工具链验证：`dist-artifacts/minagent-android
 
 - 无沙盒、无命令审批、无插件签名；仅适合可信本地环境。
 - 原生插件同进程运行，无崩溃隔离；后续可加桌面端子进程宿主。
-- 工具按顺序执行，未并行；未实现子 agent / 多模态 / Responses API。
+- 工具按顺序执行，未并行；未实现子 agent / Responses API / 多模态输入：图片、视频只用于展示，不能作为消息上传给模型。
 - MCP 仅支持客户端（stdio + Streamable HTTP），未实现服务端、prompts/resources/sampling、OAuth。
 - Android 应用内插件安装器未实现；当前通过 adb/开发脚本或构建期预置。
 - 前端无单元测试；桌面 UI 需人工验收。

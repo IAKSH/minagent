@@ -2,6 +2,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::attachment::Attachment;
 use crate::context::ContextStats;
 use crate::error::{Error, Result};
 
@@ -41,6 +42,9 @@ pub struct Message {
     pub tool_calls: Vec<ToolCall>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
+    /// 用户消息携带的附件（assistant / tool 消息为空）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
     #[serde(default)]
     pub is_error: bool,
     pub created_at: DateTime<Utc>,
@@ -55,6 +59,7 @@ impl Message {
             reasoning: None,
             tool_calls: Vec::new(),
             tool_call_id: None,
+            attachments: Vec::new(),
             is_error: false,
             created_at: Utc::now(),
         }
@@ -62,6 +67,15 @@ impl Message {
 
     pub fn user(content: impl Into<String>) -> Self {
         Self::base(Role::User, content.into())
+    }
+
+    pub fn user_with_attachments(
+        content: impl Into<String>,
+        attachments: Vec<Attachment>,
+    ) -> Self {
+        let mut message = Self::base(Role::User, content.into());
+        message.attachments = attachments;
+        message
     }
 
     pub fn assistant(
@@ -177,8 +191,22 @@ impl Session {
     }
 
     pub fn append_user(&mut self, text: String) -> Message {
-        self.ensure_title_from(&text);
-        let message = Message::user(text);
+        self.append_user_with_attachments(text, Vec::new())
+    }
+
+    pub fn append_user_with_attachments(
+        &mut self,
+        text: String,
+        attachments: Vec<Attachment>,
+    ) -> Message {
+        if text.trim().is_empty() {
+            if let Some(first) = attachments.first() {
+                self.ensure_title_from(&first.name);
+            }
+        } else {
+            self.ensure_title_from(&text);
+        }
+        let message = Message::user_with_attachments(text, attachments);
         self.messages.push(message.clone());
         self.touch();
         message

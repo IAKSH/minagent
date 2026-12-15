@@ -7,7 +7,7 @@ import MessageItem from "../components/MessageItem";
 import SlotItems from "../components/SlotItems";
 import StatsPanel from "../components/StatsPanel";
 import StreamingBubble from "../components/StreamingBubble";
-import type { AgentController } from "../lib/useAgent";
+import type { AgentController, LiveTool } from "../lib/useAgent";
 import type { PluginsController } from "../lib/usePlugins";
 import type { Message, View } from "../types";
 
@@ -44,6 +44,9 @@ export default function ChatView({
 }: Props) {
   const messages = agent.session?.messages ?? [];
   const scrollRef = useRef<HTMLDivElement>(null);
+  const atBottomRef = useRef(true);
+  const lastSessionRef = useRef<string | null>(null);
+  const sessionId = agent.session?.id ?? "";
 
   const toolResults = useMemo(() => {
     const map = new Map<string, Message>();
@@ -60,12 +63,58 @@ export default function ChatView({
     [messages],
   );
 
+  // 工具卡属于某条 assistant 消息（按 tool_call_id 对应）；运行中的状态先由
+  // liveTools 提供，回合结束后由持久化的 tool 消息提供。
+  const liveTools = useMemo(() => {
+    const map = new Map<string, LiveTool>();
+    for (const tool of agent.liveTools) {
+      map.set(tool.id, tool);
+    }
+    return map;
+  }, [agent.liveTools]);
+
+  // 跟随滚动，但用户主动上翻时不强行拉回底部；键盘弹出/收起时保持贴底。
   useEffect(() => {
     const element = scrollRef.current;
-    if (element) {
+    if (!element) return;
+    const updateAtBottom = () => {
+      atBottomRef.current =
+        element.scrollHeight - element.scrollTop - element.clientHeight < 80;
+    };
+    const keepAtBottomOnResize = () => {
+      if (atBottomRef.current) {
+        element.scrollTop = element.scrollHeight;
+      }
+    };
+    updateAtBottom();
+    element.addEventListener("scroll", updateAtBottom, { passive: true });
+    window.addEventListener("resize", keepAtBottomOnResize);
+    const viewport = window.visualViewport;
+    viewport?.addEventListener("resize", keepAtBottomOnResize);
+    return () => {
+      element.removeEventListener("scroll", updateAtBottom);
+      window.removeEventListener("resize", keepAtBottomOnResize);
+      viewport?.removeEventListener("resize", keepAtBottomOnResize);
+    };
+  }, []);
+
+  useEffect(() => {
+    const element = scrollRef.current;
+    if (!element) return;
+    if (lastSessionRef.current !== sessionId) {
+      lastSessionRef.current = sessionId;
+      atBottomRef.current = true;
+    }
+    if (atBottomRef.current) {
       element.scrollTop = element.scrollHeight;
     }
-  }, [visibleMessages.length, agent.streamingText, agent.busy, agent.liveTools.length]);
+  }, [
+    sessionId,
+    visibleMessages.length,
+    agent.streamingText,
+    agent.busy,
+    agent.liveTools.length,
+  ]);
 
   const showReasoning = agent.config?.ui.show_reasoning ?? true;
 
@@ -162,18 +211,24 @@ export default function ChatView({
               key={message.id}
               message={message}
               toolResults={toolResults}
+              liveTools={liveTools}
+              busy={agent.busy}
               showReasoning={showReasoning}
+              sessionId={agent.session?.id ?? ""}
               plugins={plugins}
               navigate={navigate}
             />
           ))}
 
-          {agent.busy ? (
+          {agent.busy &&
+          (agent.streamingText ||
+            agent.streamingReasoning ||
+            !agent.liveTools.some((tool) => tool.running)) ? (
             <StreamingBubble
               text={agent.streamingText}
               reasoning={agent.streamingReasoning}
-              tools={agent.liveTools}
               showReasoning={showReasoning}
+              sessionId={agent.session?.id ?? ""}
             />
           ) : null}
         </div>
@@ -215,9 +270,7 @@ export default function ChatView({
       <SlotItems slot="composer_toolbar" plugins={plugins} navigate={navigate} compact />
       <Composer
         busy={agent.busy}
-        onSend={(text) => {
-          agent.send(text).catch(() => undefined);
-        }}
+        onSend={(text, files) => agent.send(text, files)}
         onStop={() => {
           agent.stop().catch(() => undefined);
         }}

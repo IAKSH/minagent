@@ -1,3 +1,5 @@
+import { useRef } from "react";
+
 import Icon from "./Icon";
 import SlotItems from "./SlotItems";
 import ThemeToggle from "./ThemeToggle";
@@ -62,6 +64,8 @@ export default function Sidebar({
       })),
   ];
 
+  const touchStartX = useRef<number | null>(null);
+
   return (
     <>
       {open ? (
@@ -72,7 +76,20 @@ export default function Sidebar({
           onClick={onClose}
         />
       ) : null}
-      <aside className={`sidebar ${open ? "open" : ""}`}>
+      <aside
+        className={`sidebar ${open ? "open" : ""}`}
+        onTouchStart={(event) => {
+          touchStartX.current = event.touches[0]?.clientX ?? null;
+        }}
+        onTouchEnd={(event) => {
+          const start = touchStartX.current;
+          touchStartX.current = null;
+          if (start === null || !open) return;
+          const end = event.changedTouches[0]?.clientX ?? start;
+          // 手机上从右向左滑动关闭抽屉
+          if (end - start < -60) onClose();
+        }}
+      >
         <div className="brand">
           <span className="brand-logo" aria-hidden="true">
             ✻
@@ -81,6 +98,14 @@ export default function Sidebar({
             <strong>MinAgent</strong>
             <small>本地 Agent 框架</small>
           </div>
+          <button
+            type="button"
+            className="icon-btn sidebar-close"
+            aria-label="关闭侧边栏"
+            onClick={onClose}
+          >
+            <Icon name="close" size={16} />
+          </button>
         </div>
 
         <button

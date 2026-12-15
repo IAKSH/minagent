@@ -5,6 +5,7 @@ import Toast from "./components/Toast";
 import { useAgent } from "./lib/useAgent";
 import { useMcp } from "./lib/useMcp";
 import { usePlugins } from "./lib/usePlugins";
+import { registerBackHandler } from "./lib/nativeChrome";
 import { useTheme } from "./lib/useTheme";
 import ChatView from "./views/ChatView";
 import PluginPageView from "./views/PluginPageView";
@@ -42,6 +43,21 @@ export default function App() {
     setSidebarOpen(false);
   };
   const openSidebar = () => setSidebarOpen(true);
+
+  // Android 返回键：先关闭抽屉/回到聊天页，都没有可关的再由原生层退出。
+  useEffect(() => {
+    return registerBackHandler(() => {
+      if (sidebarOpen) {
+        setSidebarOpen(false);
+        return true;
+      }
+      if (view.kind !== "chat") {
+        setView({ kind: "chat" });
+        return true;
+      }
+      return false;
+    });
+  }, [sidebarOpen, view]);
 
   return (
     <div className="app-shell">

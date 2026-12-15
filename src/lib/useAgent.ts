@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type {
   AppInfo,
+  Attachment,
   Config,
   Message,
   SessionView,
@@ -32,7 +33,7 @@ export interface AgentController {
   notice: ToastMessage | null;
   statsOpen: boolean;
   setStatsOpen: (open: boolean) => void;
-  send: (text: string) => Promise<void>;
+  send: (text: string, files?: File[]) => Promise<void>;
   stop: () => Promise<void>;
   retry: () => Promise<void>;
   compact: () => Promise<void>;
@@ -44,6 +45,26 @@ export interface AgentController {
   saveConfig: (config: Config) => Promise<Config>;
   refreshSessions: () => Promise<void>;
   clearError: () => void;
+}
+
+function readFileAsBase64(file: File): Promise<{ data: string; mime: string }> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error(`读取文件失败：${file.name}`));
+    reader.onload = () => {
+      const result = String(reader.result ?? "");
+      const comma = result.indexOf(",");
+      if (comma < 0) {
+        reject(new Error(`读取文件失败：${file.name}`));
+        return;
+      }
+      resolve({
+        data: result.slice(comma + 1),
+        mime: file.type || "application/octet-stream",
+      });
+    };
+    reader.readAsDataURL(file);
+  });
 }
 
 export function useAgent(): AgentController {
@@ -217,9 +238,9 @@ export function useAgent(): AgentController {
     return () => window.clearTimeout(timer);
   }, [notice]);
 
-  const send = useCallback(async (text: string) => {
+  const send = useCallback(async (text: string, files: File[] = []) => {
     const trimmed = text.trim();
-    if (!trimmed) return;
+    if (!trimmed && files.length === 0) return;
     try {
       let current = sessionRef.current;
       if (!current) {
@@ -231,10 +252,18 @@ export function useAgent(): AgentController {
       setStreamingText("");
       setStreamingReasoning("");
       setLiveTools([]);
-      await api.sendMessage(current.id, trimmed);
+      const attachments: Attachment[] = [];
+      for (const file of files) {
+        const { data, mime } = await readFileAsBase64(file);
+        attachments.push(
+          await api.saveAttachment(current.id, file.name, mime, data),
+        );
+      }
+      await api.sendMessage(current.id, trimmed, attachments);
     } catch (err) {
       setBusy(false);
       setError(errorMessage(err));
+      throw err;
     }
   }, []);
 

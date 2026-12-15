@@ -22,7 +22,9 @@ export type IconName =
   | "check"
   | "alert"
   | "terminal"
-  | "book";
+  | "book"
+  | "paperclip"
+  | "file";
 
 const paths: Record<IconName, ReactNode> = {
   chat: (
@@ -111,6 +113,15 @@ const paths: Record<IconName, ReactNode> = {
     <>
       <path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15.5H6.5A2.5 2.5 0 0 0 4 21V5.5Z" />
       <path d="M4 18.5A2.5 2.5 0 0 1 6.5 16H20" />
+    </>
+  ),
+  paperclip: (
+    <path d="m20.5 11.5-7.7 7.7a4.9 4.9 0 0 1-6.9-6.9l8-8a3.25 3.25 0 0 1 4.6 4.6l-7.8 7.8a1.6 1.6 0 0 1-2.3-2.3l7.1-7.1" />
+  ),
+  file: (
+    <>
+      <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5Z" />
+      <path d="M14 3v5h5" />
     </>
   ),
 };

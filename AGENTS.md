@@ -13,6 +13,8 @@
 - shell/cmd 执行、文件读写/列目录、Skills 按需加载
 - 上下文 token 估算、阈值自动压缩（LLM 摘要）、精确 usage 统计
 - 思维链（`reasoning_content` / `reasoning` / `<thinking>` 标签）展示
+- 对话渲染：Markdown/GFM + KaTeX 公式，图片/视频/音频内联展示（本机路径经 loopback 媒体服务）
+- 附件上传：输入框选文件/粘贴文件，保存到工作区 `.minagent/uploads/<会话 ID>/`，消息记录附件元数据并把路径告诉模型
 - 原生插件：`.so`/`.dll`，C ABI v1 + JSON，插件可起线程/子进程，可扩展声明式 UI 或 `ui.js`
 - MCP 客户端：stdio 与 Streamable HTTP，工具自动并入 Agent 工具表
 
@@ -31,7 +33,8 @@
 
 ```
 crates/
-  agent-core/     纯 Rust 核心：LLM 客户端/SSE、Agent 循环、工具、上下文、思维链、Skills、会话/存储
+  agent-core/     纯 Rust 核心：LLM 客户端/SSE、Agent 循环、工具、上下文、思维链、Skills、
+                  会话/存储、媒体路径解析与 loopback 媒体服务（media.rs / media_server.rs）
   plugin-abi/     C ABI v1 结构、UI JSON 类型与校验、include/minagent_plugin.h
   plugin-sdk/     写 Rust 原生插件用的 SDK（export! 宏、Host 回调、缓冲协议）
   plugin-host/    宿主侧动态库加载、manifest、UI 回调解析、ABI 测试
@@ -126,8 +129,12 @@ bash scripts/package-linux.sh
 Android（本机工具链在 `./tools/`，详见 README）：
 
 ```bash
+# 先补丁生成的 Android 工程（安全区/主题桥），再构建并复制到 dist-artifacts/
+bash scripts/android-build.sh
+# 等价于：
 . scripts/android-env.sh
 export CI=true CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_DEV_STRIP=debuginfo
+bash scripts/patch-android.sh
 CI=true pnpm tauri android build --debug --apk
 ```
 
@@ -144,6 +151,12 @@ CI=true pnpm tauri android build --debug --apk
   `CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_DEV_STRIP=debuginfo` 可降到 ~140MB。
 - **无桌面环境验证**：可用 Xvfb + `WEBKIT_DISABLE_COMPOSITING_MODE=1` 做启动/UI 冒烟；
   设置 `HOME`/`XDG_CONFIG_HOME`/`XDG_DATA_HOME` 到可写目录。
+- **Android edge-to-edge**：Tauri 模板在 `MainActivity` 调 `enableEdgeToEdge()`，WebView 会盖到
+  状态栏/导航栏下面；Android WebView < 140 的 `env(safe-area-inset-*)` 不可靠。所以必须运行
+  `scripts/patch-android.sh`（`scripts/android-build.sh` 会自动执行）：它在 `android.R.id.content`
+  上按 WindowInsets 设置 padding（systemBars / displayCutout / IME），并提供 `MinAgentNative`
+  JS 桥给 `src/lib/nativeChrome.ts` 同步主题背景色与系统栏图标明暗。`src-tauri/gen` 是生成目录，
+  不提交；删掉重建后要重新打补丁。
 - **Cargo 缓存**：`$HOME` 只读时必须 `CARGO_HOME=$PWD/.cargo-home`，否则 crates 缓存写入失败。
 
 ## 功能实现要点（改代码前先看）
@@ -185,6 +198,57 @@ CI=true pnpm tauri android build --debug --apk
   设置页「外观」与侧边栏底部的 `ThemeToggle` 都是一键切换。
 - 图标统一用 `src/components/Icon.tsx` 的内联 SVG，不要再用 `☰`、`×` 等字符按钮。
 - 新增页面只要复用现有 token 就会自动适配两套主题；需要新颜色时先加语义变量。
+- 移动端断点是 `max-width: 900px`：侧栏变为抽屉（有关闭按钮 + 左滑关闭），触控目标放大到
+  40px 以上，输入框 16px，工具栏提示隐藏，表格横向滚动。交互调整集中在 `src/styles.css` 的
+  responsive 区块；改布局时用 720px 宽的窗口在 Xvfb 里回归一次。
+- Composer 在触屏（`pointer: coarse`）上 Enter 换行、由发送按钮提交；桌面保持 Enter 发送。
+- Android 返回键由 `MainActivity` 调 `window.__minagentBack()` 先交给页面：`src/lib/nativeChrome.ts`
+  的 `registerBackHandler` 维护处理器栈，App 注册「关抽屉/回聊天页」，Lightbox 注册「关灯箱」；
+  都返回 false 时原生层才退出应用。新增可被返回键关闭的浮层时记得注册处理器。
+- 流式渲染：`StreamingBubble` 只展示当前这一轮尚未落库的 assistant 文本/思考；assistant 消息一经
+  `assistant_message` 事件进入列表，它的 `tool_calls` 就由 `MessageItem` 按 `tool_call_id` 渲染
+  （已持久化的 tool 结果优先，运行中的状态/输出用 `liveTools` 补）。**不要把 `liveTools` 渲染在
+  `StreamingBubble` 底部**：`liveTools` 整个回合不清空，放在底部会在下一轮生成时把之前的工具卡
+  堆到消息最下方，直到 `turn_finished` 整段 session 刷新才跳回原位（Android/Linux 都复现过）。
+
+### 附件上传
+
+- 数据模型：`crates/agent-core/src/attachment.rs` 定义 `Attachment { id, name, path, mime, size, kind }`；
+  `Message.attachments`（`#[serde(default, skip_serializing_if = "Vec::is_empty")]`）持久化在会话 JSON 里，
+  旧会话没有该字段也能加载。保存逻辑在 `attachment::save_attachment`：清洗文件名（去路径分隔符/控制字符）、
+  加 8 位随机前缀防重名、写入 `<workspace>/.minagent/uploads/<session-id>/`，并按扩展名推断 `kind`/`mime`。
+- 发送：`src-tauri` 的命令 `save_attachment(session_id, name, mime, data)`（base64 传输，校验 ≤20 MB）
+  返回保存后的 `Attachment`；`send_message(session_id, text, attachments)` 校验数量（≤8）与文件存在性后
+  构造 `TurnInput::message_with_attachments`。`run_turn` 允许「只有附件、没有文字」的消息。
+- 模型侧：`agent/history.rs` 对带附件的 user 消息调用 `attachment::user_content_with_attachments`，
+  在正文末尾追加「[用户上传的附件，已保存到本机]」+ 名称/类型/大小/路径，再交给 LLM；**不要内联二进制**，
+  图片/视频/音频仍无法被模型直接看到。系统提示（`agent/prompt.rs`）说明了附件路径可让 Agent 用工具读取。
+- 前端：`Composer` 用隐藏的 `<input type="file" multiple>`（Android 依赖 wry 的 `onShowFileChooser`），
+  `FileReader` 读成 base64 后逐个调 `save_attachment`，成功后再 `send_message`；发送失败保留草稿与附件。
+  限制在 `useAgent.ts`/`ipc.ts` 与 Rust 两侧都校验（最多 8 个、单个 20 MB）；图片在 composer 里用
+  `URL.createObjectURL` 预览，发送后由 `Attachments` 组件显示（复用 `MediaImage`/`MediaVideo`/`MediaAudio`）。
+- 新增可上传类型或改路径/大小限制时，同步改 `attachment.rs` 常量、`Composer.tsx` 常量与 README。
+
+### 对话渲染（Markdown / 公式 / 媒体）
+
+- 渲染入口是 `src/components/Markdown.tsx`：`react-markdown` + `remark-gfm` +
+  `remark-math`/`rehype-katex`（KaTeX 字体随包构建），用户消息额外加 `remark-breaks`。
+- 只解析「媒体」这一小部分 HTML（`src/components/markdown/rehypeMedia.ts`）：整段就是一个
+  `<img>`/`<video>`/`<audio>` 时才转成元素，其余 raw HTML 保持按文本展示；不要为此引入
+  raw HTML 渲染或去掉 CSP 限制。
+- 本机媒体路径必须走 Rust：`minagent_core::media::resolve_media_path` 负责 `~`、相对工作区、
+  `file://`、百分号解码和扩展名白名单。
+- 桌面端（Linux/Windows）由 `minagent_core::media_server::MediaServer` 用
+  `127.0.0.1` 随机端口 + 随机 token 提供文件（支持 Range，视频可拖动）。
+  **不要改成 Tauri asset 协议**：Linux 上 `<video>` 播放 asset URL 依赖额外安装的
+  GStreamer 插件，tarball 分发不包含它。
+- Android 例外：release WebView 禁止 cleartext HTTP（loopback 也一样），所以
+  `resolve_media_path` 在 Android 上返回 `http://asset.localhost/...`（需 `protocol-asset`
+  feature 与 `assetProtocol.enable`，文件在运行时 `allow_file`）。这是唯一保留 asset 协议的理由。
+- 前端命令是 `resolve_media_path`（`src/lib/ipc.ts` 的 `api.resolveMediaPath`）；结果按
+  `会话 + 路径` 缓存，解析失败降级为文本提示，不要弹出错误。
+- CSP 的 `img-src` / `media-src` 放行 `http:`、`https:`、`data:`、`blob:`；新增来源时同步改
+  `tauri.conf.json` 的 `csp` 与 `devCsp`。
 
 ## 测试与验收
 
@@ -210,7 +274,8 @@ CI=true pnpm tauri android build --debug --apk
 ## 当前已知缺口 / 可选后续
 
 - 无沙盒、无命令审批、无插件签名；原生插件崩溃会带崩应用。
-- 工具顺序执行，未并行；未实现子 agent / 多模态 / Responses API。
+- 工具顺序执行，未并行；未实现子 agent / Responses API；模型输入不支持多模态
+  （上传的图片/视频只做渲染展示，模型只能拿到附件路径，不能直接看到画面）。
 - 插件/MCP 管理器仍在 `src-tauri` 适配层（Rust 但与 Tauri 耦合）；若要可复用核心，
   可抽独立 runtime crate（`RuntimeEvent` + `RuntimeHost`）。
 - Android 应用内插件安装器未实现；通过 adb/开发脚本或构建期预置。

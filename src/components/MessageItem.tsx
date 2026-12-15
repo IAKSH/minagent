@@ -1,6 +1,8 @@
 import { parseArguments } from "../lib/format";
+import type { LiveTool } from "../lib/useAgent";
 import type { PluginsController } from "../lib/usePlugins";
 import type { Message, View } from "../types";
+import Attachments from "./Attachments";
 import Markdown from "./Markdown";
 import SlotItems from "./SlotItems";
 import ToolCard from "./ToolCard";
@@ -8,7 +10,10 @@ import ToolCard from "./ToolCard";
 interface Props {
   message: Message;
   toolResults: Map<string, Message>;
+  liveTools: Map<string, LiveTool>;
+  busy: boolean;
   showReasoning: boolean;
+  sessionId: string;
   plugins: PluginsController;
   navigate: (view: View) => void;
 }
@@ -16,14 +21,27 @@ interface Props {
 export default function MessageItem({
   message,
   toolResults,
+  liveTools,
+  busy,
   showReasoning,
+  sessionId,
   plugins,
   navigate,
 }: Props) {
   if (message.role === "user") {
     return (
       <article className="message user">
-        <div className="bubble">{message.content}</div>
+        <div className="bubble">
+          {message.attachments && message.attachments.length > 0 ? (
+            <Attachments
+              attachments={message.attachments}
+              sessionId={sessionId}
+            />
+          ) : null}
+          {message.content ? (
+            <Markdown text={message.content} sessionId={sessionId} breaks />
+          ) : null}
+        </div>
       </article>
     );
   }
@@ -42,17 +60,23 @@ export default function MessageItem({
             <pre>{message.reasoning}</pre>
           </details>
         ) : null}
-        {message.content ? <Markdown text={message.content} /> : null}
+        {message.content ? (
+          <Markdown text={message.content} sessionId={sessionId} />
+        ) : null}
         {message.tool_calls?.map((call) => {
           const result = toolResults.get(call.id);
+          const live = liveTools.get(call.id);
+          const running = result ? false : live ? live.running : busy;
+          const ok = result ? !result.is_error : live?.ok;
+          const output = result ? result.content : live?.output;
           return (
             <ToolCard
               key={call.id}
               name={call.name}
               args={parseArguments(call.arguments)}
-              running={false}
-              ok={result ? !result.is_error : undefined}
-              output={result?.content}
+              running={running}
+              ok={ok}
+              output={output}
             />
           );
         })}

@@ -34,6 +34,8 @@ pub fn run() {
             };
             let paths = Paths::resolve(&handle, &config)?;
             let sessions = SessionStore::new(&paths.sessions_dir)?;
+            #[cfg(not(target_os = "android"))]
+            let media = minagent_core::MediaServer::start()?;
             let plugins = Arc::new(PluginManager::new(handle.clone(), paths.clone(), &config));
             let mcp = Arc::new(McpManager::new(handle.clone()));
             let mcp_configs = config.mcp_servers.clone();
@@ -41,6 +43,8 @@ pub fn run() {
                 paths,
                 config: RwLock::new(config),
                 sessions,
+                #[cfg(not(target_os = "android"))]
+                media,
                 plugins: plugins.clone(),
                 mcp: mcp.clone(),
                 run: Mutex::new(None),
@@ -58,11 +62,13 @@ pub fn run() {
             commands::save_config,
             commands::list_models,
             commands::app_info,
+            commands::resolve_media_path,
             commands::list_sessions,
             commands::get_session,
             commands::new_session,
             commands::rename_session,
             commands::delete_session,
+            commands::save_attachment,
             commands::send_message,
             commands::retry_turn,
             commands::cancel_turn,

@@ -1,6 +1,8 @@
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
+use base64::Engine as _;
+
 use serde::Serialize;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -8,6 +10,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use minagent_core::agent::{Agent, TurnInput, TurnSink};
+use minagent_core::attachment::{Attachment, MAX_ATTACHMENTS_PER_MESSAGE, MAX_ATTACHMENT_BYTES};
 use minagent_core::config::{validate_mcp_server, Config, McpServerConfig};
 use minagent_core::llm::openai::OpenAiClient;
 use minagent_core::session::{Session, SessionView};
@@ -54,6 +57,7 @@ impl From<CoreError> for ApiError {
             CoreError::Session(_) => "session",
             CoreError::Tool(_) => "tool",
             CoreError::Context(_) => "context",
+            CoreError::Media(_) => "media",
             _ => "core",
         };
         Self::new(code, error.to_string())
@@ -319,6 +323,67 @@ pub fn app_info(state: State<'_, AppState>) -> AppInfo {
     }
 }
 
+/// 把对话里引用的图片/视频/音频解析成本机文件，返回 WebView 可直接加载的 URL：
+/// 桌面端走 loopback 媒体服务（支持 Range），Android 走 asset 协议（release 包
+/// 禁止 cleartext HTTP）。解析规则（相对工作区、`~`、`file://`、扩展名白名单）
+/// 在 `minagent_core::media` 里实现，前端只负责展示。
+#[tauri::command]
+pub fn resolve_media_path(
+    _app: AppHandle,
+    _state: State<'_, AppState>,
+    path: String,
+    session_id: Option<String>,
+) -> ApiResult<Option<String>> {
+    let state: &AppState = &_state;
+    let config = config_of(state);
+    let workspace = match session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        Some(id) => state.sessions.load(parse_uuid(id)?)?.workspace,
+        None => workspace_for(&config, &state.paths),
+    };
+    let Some(resolved) =
+        minagent_core::media::resolve_media_path(std::path::Path::new(&workspace), &path)
+    else {
+        return Ok(None);
+    };
+
+    #[cfg(target_os = "android")]
+    let url = register_android_asset(&_app, &resolved)?;
+    #[cfg(not(target_os = "android"))]
+    let url = register_loopback_media(state, &resolved)?;
+    Ok(Some(url))
+}
+
+/// 桌面端：登记到 loopback 媒体服务（支持 Range，视频可拖动）。
+#[cfg(not(target_os = "android"))]
+fn register_loopback_media(state: &AppState, path: &std::path::Path) -> ApiResult<String> {
+    state.media.register(path).map_err(ApiError::from)
+}
+
+/// Android：release WebView 禁止 cleartext HTTP（loopback 也一样），改用 Tauri 的
+/// asset 协议；编码方式与前端 `convertFileSrc` 保持一致。
+#[cfg(target_os = "android")]
+fn register_android_asset(app: &AppHandle, path: &std::path::Path) -> ApiResult<String> {
+    app.asset_protocol_scope()
+        .allow_file(path)
+        .map_err(|error| ApiError::new("media", format!("无法开放媒体文件: {error}")))?;
+    use std::fmt::Write as _;
+    let mut encoded = String::with_capacity(path.as_os_str().len() * 3);
+    for byte in path.to_string_lossy().as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'!' | b'~'
+            | b'*' | b'\'' | b'(' | b')' => encoded.push(*byte as char),
+            _ => {
+                let _ = write!(encoded, "%{byte:02X}");
+            }
+        }
+    }
+    Ok(format!("http://asset.localhost/{encoded}"))
+}
+
 #[tauri::command]
 pub fn list_sessions(state: State<'_, AppState>) -> ApiResult<Vec<minagent_core::SessionSummary>> {
     state.sessions.list().map_err(ApiError::from)
@@ -376,20 +441,77 @@ pub fn get_status(state: State<'_, AppState>) -> RunStatus {
     }
 }
 
+/// 保存用户上传的附件（base64 传输），返回保存后的路径与元数据。
 #[tauri::command]
-pub async fn send_message(app: AppHandle, session_id: String, text: String) -> ApiResult<()> {
+pub async fn save_attachment(
+    state: State<'_, AppState>,
+    session_id: String,
+    name: String,
+    mime: Option<String>,
+    data: String,
+) -> ApiResult<Attachment> {
     let id = parse_uuid(&session_id)?;
-    if text.trim().is_empty() {
+    let session = state.sessions.load(id)?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data.as_bytes())
+        .map_err(|error| {
+            ApiError::new("bad_request", format!("附件数据不是合法的 base64：{error}"))
+        })?;
+    if bytes.len() > MAX_ATTACHMENT_BYTES {
+        return Err(ApiError::new(
+            "bad_request",
+            format!(
+                "附件过大（{} 字节，上限 {} 字节）",
+                bytes.len(),
+                MAX_ATTACHMENT_BYTES
+            ),
+        ));
+    }
+    minagent_core::attachment::save_attachment(
+        std::path::Path::new(&session.workspace),
+        id,
+        &name,
+        mime.as_deref(),
+        &bytes,
+    )
+    .map_err(ApiError::from)
+}
+
+#[tauri::command]
+pub async fn send_message(
+    app: AppHandle,
+    session_id: String,
+    text: String,
+    attachments: Option<Vec<Attachment>>,
+) -> ApiResult<()> {
+    let id = parse_uuid(&session_id)?;
+    let attachments = attachments.unwrap_or_default();
+    if attachments.len() > MAX_ATTACHMENTS_PER_MESSAGE {
+        return Err(ApiError::new(
+            "bad_request",
+            format!("附件数量过多（上限 {MAX_ATTACHMENTS_PER_MESSAGE} 个）"),
+        ));
+    }
+    if text.trim().is_empty() && attachments.is_empty() {
         return Err(ApiError::new("bad_request", "消息不能为空"));
+    }
+    for attachment in &attachments {
+        if !std::path::Path::new(&attachment.path).is_file() {
+            return Err(ApiError::new(
+                "bad_request",
+                format!("附件不存在：{}", attachment.name),
+            ));
+        }
     }
     {
         let state = app.state::<AppState>();
         config_of(&state).validate_for_request()?;
     }
     let cancel = begin_run(&app, id)?;
+    let input = TurnInput::message_with_attachments(text, attachments);
     let app_for_task = app.clone();
     tauri::async_runtime::spawn(async move {
-        if let Err(error) = execute_run(app_for_task.clone(), id, TurnInput::message(text), cancel).await {
+        if let Err(error) = execute_run(app_for_task.clone(), id, input, cancel).await {
             emit_run_error(&app_for_task, &error);
         }
         clear_run(&app_for_task);

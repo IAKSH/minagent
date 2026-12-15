@@ -1,17 +1,15 @@
-import type { LiveTool } from "../lib/useAgent";
 import Markdown from "./Markdown";
-import ToolCard from "./ToolCard";
 
 export default function StreamingBubble({
   text,
   reasoning,
-  tools,
   showReasoning,
+  sessionId,
 }: {
   text: string;
   reasoning: string;
-  tools: LiveTool[];
   showReasoning: boolean;
+  sessionId: string;
 }) {
   return (
     <article className="message assistant streaming">
@@ -26,20 +24,10 @@ export default function StreamingBubble({
           </details>
         ) : null}
         {text ? (
-          <Markdown text={text} />
+          <Markdown text={text} sessionId={sessionId} />
         ) : (
           <span className="typing">正在生成…</span>
         )}
-        {tools.map((tool) => (
-          <ToolCard
-            key={tool.id}
-            name={tool.name}
-            args={tool.args}
-            running={tool.running}
-            ok={tool.ok}
-            output={tool.output}
-          />
-        ))}
       </div>
     </article>
   );

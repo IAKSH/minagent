@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 
+import { syncNativeChrome } from "./nativeChrome";
+
 export type Theme = "light" | "dark";
 
 const STORAGE_KEY = "minagent.theme";
@@ -27,6 +29,7 @@ function applyTheme(theme: Theme) {
   document
     .querySelector('meta[name="color-scheme"]')
     ?.setAttribute("content", theme);
+  syncNativeChrome(theme);
 }
 
 /** Applies the persisted (or system) theme before the first React render. */

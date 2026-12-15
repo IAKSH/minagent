@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::attachment::Attachment;
 use crate::config::Config;
 use crate::context::{self, compress, estimate};
 use crate::error::{Error, Result};
@@ -46,6 +47,7 @@ pub enum AgentEvent {
 #[derive(Clone, Debug, Default)]
 pub struct TurnInput {
     pub user_text: Option<String>,
+    pub attachments: Vec<Attachment>,
     pub retry: bool,
 }
 
@@ -53,6 +55,15 @@ impl TurnInput {
     pub fn message(text: impl Into<String>) -> Self {
         Self {
             user_text: Some(text.into()),
+            attachments: Vec::new(),
+            retry: false,
+        }
+    }
+
+    pub fn message_with_attachments(text: impl Into<String>, attachments: Vec<Attachment>) -> Self {
+        Self {
+            user_text: Some(text.into()),
+            attachments,
             retry: false,
         }
     }
@@ -60,6 +71,7 @@ impl TurnInput {
     pub fn retry() -> Self {
         Self {
             user_text: None,
+            attachments: Vec::new(),
             retry: true,
         }
     }
@@ -169,10 +181,10 @@ impl Agent {
         if input.retry {
             session.retry_prepare()?;
         } else if let Some(text) = input.user_text {
-            if text.trim().is_empty() {
+            if text.trim().is_empty() && input.attachments.is_empty() {
                 return Err(Error::Config("消息不能为空".to_string()));
             }
-            let message = session.append_user(text);
+            let message = session.append_user_with_attachments(text, input.attachments);
             sink.persist(session);
             sink.emit(AgentEvent::UserMessage { message });
         } else {

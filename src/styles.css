@@ -143,6 +143,7 @@ html {
   background: var(--bg);
   scrollbar-color: var(--scrollbar) transparent;
   scrollbar-width: thin;
+  overscroll-behavior: none;
 }
 
 body {
@@ -153,7 +154,9 @@ body {
   font-size: 14px;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
+  -webkit-text-size-adjust: 100%;
   -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
 }
 
 ::selection {
@@ -170,6 +173,7 @@ select {
 
 button {
   cursor: pointer;
+  touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
 }
 
@@ -299,6 +303,11 @@ img {
 
 .sidebar-backdrop {
   display: none;
+}
+
+.icon-btn.sidebar-close {
+  display: none;
+  margin-left: auto;
 }
 
 .new-chat {
@@ -1082,6 +1091,250 @@ img {
   text-underline-offset: 2px;
 }
 
+/* -------------------------------------------------- Markdown 媒体与数学公式 */
+
+.markdown .md-image {
+  display: block;
+  max-width: 100%;
+  max-height: 460px;
+  width: auto;
+  height: auto;
+  margin: 10px 0;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--panel-2);
+  cursor: zoom-in;
+}
+
+.markdown .md-video {
+  display: block;
+  max-width: 100%;
+  max-height: 460px;
+  margin: 10px 0;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: #000;
+}
+
+.markdown .md-audio {
+  display: block;
+  width: 100%;
+  margin: 10px 0;
+}
+
+.media-pending {
+  display: block;
+  width: min(320px, 100%);
+  height: 84px;
+  margin: 10px 0;
+  border: 1px dashed var(--border-strong);
+  border-radius: 9px;
+  background: linear-gradient(
+    90deg,
+    var(--panel-2),
+    var(--panel),
+    var(--panel-2)
+  );
+  background-size: 200% 100%;
+  animation: media-shimmer 1.4s ease-in-out infinite;
+}
+
+@keyframes media-shimmer {
+  0% {
+    background-position: 0% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.media-fallback {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+  margin: 10px 0;
+  padding: 8px 11px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 8px;
+  background: var(--panel-2);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.media-fallback svg {
+  flex: none;
+  color: var(--warn);
+}
+
+.media-fallback-label {
+  flex: none;
+}
+
+.media-fallback code {
+  min-width: 0;
+  overflow: hidden;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--faint);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.markdown .katex {
+  font-size: 1.04em;
+}
+
+.markdown .katex-display {
+  margin: 0.9em 0;
+  padding: 2px 0 4px;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.markdown .katex-display > .katex {
+  white-space: nowrap;
+}
+
+.markdown .katex-error {
+  color: var(--danger);
+}
+
+.media-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+  background: rgba(14, 13, 12, 0.82);
+  backdrop-filter: blur(3px);
+}
+
+.media-lightbox img {
+  max-width: min(92vw, 1400px);
+  max-height: 88vh;
+  border-radius: 10px;
+  box-shadow: var(--shadow-lg);
+  cursor: zoom-out;
+}
+
+.media-lightbox-close {
+  position: absolute;
+  top: 18px;
+  right: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  border-radius: 50%;
+  background: rgba(20, 19, 18, 0.5);
+  color: #fff;
+  cursor: pointer;
+}
+
+.media-lightbox-close:hover {
+  background: rgba(20, 19, 18, 0.75);
+}
+
+/* 用户气泡里的 Markdown 与助手消息保持同一套排版，但更紧凑。 */
+.message.user .bubble .markdown {
+  white-space: normal;
+  font-size: inherit;
+  line-height: 1.62;
+}
+
+.message.user .bubble .markdown > *:first-child {
+  margin-top: 0;
+}
+
+.message.user .bubble .markdown > *:last-child {
+  margin-bottom: 0;
+}
+
+.message.user .bubble .markdown h1,
+.message.user .bubble .markdown h2,
+.message.user .bubble .markdown h3,
+.message.user .bubble .markdown h4 {
+  margin: 0.6em 0 0.3em;
+  font-size: 1.05em;
+}
+
+.message.user .bubble .markdown pre {
+  font-size: 11.5px;
+}
+
+.message.user .bubble .md-image,
+.message.user .bubble .md-video {
+  max-height: 320px;
+}
+
+.attachments {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.attachments:last-child {
+  margin-bottom: 0;
+}
+
+.attachment {
+  min-width: 0;
+  max-width: min(340px, 100%);
+}
+
+.attachment-media .md-image,
+.attachment-media .md-video {
+  margin: 0;
+  max-height: 240px;
+}
+
+.attachment-media .md-audio {
+  margin: 0;
+}
+
+.attachment-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.attachment-file svg {
+  flex: none;
+  color: var(--muted);
+}
+
+.attachment-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attachment-size {
+  flex: none;
+  color: var(--faint);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
+.message.user .bubble .attachment-file {
+  border-color: var(--user-bubble-border);
+}
+
 .streaming {
   opacity: 0.98;
 }
@@ -1432,6 +1685,75 @@ kbd {
 .composer-box:focus-within {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--focus), var(--shadow);
+}
+
+.composer-file-input {
+  display: none;
+}
+
+.attach-btn {
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+}
+
+.composer-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 12px 0;
+}
+
+.composer-attachment {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: min(260px, 100%);
+  padding: 4px 4px 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--panel-2);
+  font-size: 11.5px;
+}
+
+.composer-attachment-thumb {
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
+  object-fit: cover;
+  border-radius: 5px;
+}
+
+.composer-attachment-icon {
+  display: inline-flex;
+  flex: 0 0 auto;
+  color: var(--muted);
+}
+
+.composer-attachment-name {
+  overflow: hidden;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-attachment-size {
+  flex: none;
+  color: var(--faint);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
+.composer-attachment-remove {
+  width: 24px;
+  height: 24px;
+  flex: 0 0 24px;
+}
+
+.composer-warning {
+  margin: 8px 12px 0;
+  color: var(--warn);
+  font-size: 11.5px;
 }
 
 .composer textarea {
@@ -2606,6 +2928,175 @@ kbd {
 
   .composer-hints .composer-safety {
     display: none;
+  }
+
+  /* 触屏设备：放大可点区域、收紧留白，让聊天区更像手机应用 */
+  .icon-btn {
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+  }
+
+  .icon-btn.menu-btn {
+    width: 42px;
+    height: 42px;
+  }
+
+  .sidebar {
+    width: min(86vw, 340px);
+    padding: 14px 10px 12px;
+    overscroll-behavior: contain;
+  }
+
+  .icon-btn.sidebar-close {
+    display: inline-grid;
+    margin-left: auto;
+  }
+
+  .brand {
+    padding: 0 2px 2px 4px;
+  }
+
+  .new-chat {
+    padding: 11px 12px;
+  }
+
+  .nav-item {
+    padding: 11px 10px;
+    font-size: 14px;
+  }
+
+  .session-main {
+    padding: 10px 8px;
+  }
+
+  .sidebar-scroll {
+    overscroll-behavior: contain;
+  }
+
+  .view-header {
+    gap: 6px;
+  }
+
+  .view-title strong {
+    font-size: 15px;
+  }
+
+  .messages {
+    overscroll-behavior: contain;
+  }
+
+  .composer {
+    padding: 6px 10px calc(10px + env(safe-area-inset-bottom));
+  }
+
+  .composer textarea {
+    min-height: 50px;
+    padding: 11px 12px 4px;
+    font-size: 16px;
+  }
+
+  .composer-bar {
+    justify-content: flex-start;
+    padding: 4px 6px 6px 8px;
+  }
+
+  .composer-attachments {
+    padding: 8px 8px 0;
+  }
+
+  .composer-attachment-remove {
+    width: 30px;
+    height: 30px;
+    flex-basis: 30px;
+  }
+
+  .composer-hints,
+  .empty-foot {
+    display: none;
+  }
+
+  .send-btn {
+    width: 40px;
+    height: 40px;
+    flex: 0 0 40px;
+    margin-left: auto;
+  }
+
+  .markdown table {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+  }
+
+  .markdown pre {
+    font-size: 12px;
+  }
+
+  .toast {
+    bottom: calc(88px + env(safe-area-inset-bottom));
+  }
+
+  .btn {
+    padding: 9px 12px;
+    font-size: 13.5px;
+  }
+
+  .btn-sm {
+    padding: 7px 10px;
+    font-size: 12.5px;
+  }
+
+  .slot-btn {
+    padding: 7px 12px;
+    font-size: 12px;
+  }
+
+  .form-field input,
+  .form-field textarea,
+  .form-field select,
+  .login-field input,
+  .skill-editor textarea {
+    min-height: 44px;
+    padding: 10px 12px;
+    font-size: 16px;
+  }
+
+  .form-field select {
+    min-height: 44px;
+  }
+}
+
+@media (hover: none) {
+  .nav-item:active,
+  .session-main:active,
+  .btn:active,
+  .icon-btn:active:not(:disabled),
+  .slot-btn:active {
+    background: var(--panel-3);
+  }
+}
+
+@media (max-width: 560px) {
+  .view-title small {
+    display: none;
+  }
+
+  .messages {
+    padding: 14px 10px 8px;
+  }
+
+  .context-bar {
+    gap: 8px;
+    padding: 6px 12px;
+  }
+
+  .empty-state {
+    padding: 18px 8px 24px;
+  }
+
+  .empty-state h2 {
+    font-size: 22px;
   }
 }
 

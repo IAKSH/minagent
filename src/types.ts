@@ -6,6 +6,15 @@ export interface ToolCall {
   arguments: string;
 }
 
+export interface Attachment {
+  id: string;
+  name: string;
+  path: string;
+  mime: string;
+  size: number;
+  kind: string;
+}
+
 export interface Message {
   id: string;
   role: Role;
@@ -13,6 +22,7 @@ export interface Message {
   reasoning?: string | null;
   tool_calls?: ToolCall[];
   tool_call_id?: string | null;
+  attachments?: Attachment[];
   is_error?: boolean;
   created_at: string;
 }

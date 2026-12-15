@@ -20,6 +20,8 @@ pub struct AppState {
     pub paths: Paths,
     pub config: RwLock<Config>,
     pub sessions: SessionStore,
+    #[cfg(not(target_os = "android"))]
+    pub media: minagent_core::MediaServer,
     pub plugins: Arc<PluginManager>,
     pub mcp: Arc<McpManager>,
     pub run: Mutex<Option<RunHandle>>,
@@ -30,4 +32,3 @@ impl AppState {
         self.run.lock().ok().and_then(|run| run.as_ref().map(|handle| handle.session_id))
     }
 }
-

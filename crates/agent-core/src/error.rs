@@ -24,6 +24,8 @@ pub enum Error {
     NotFound(String),
     #[error("会话错误: {0}")]
     Session(String),
+    #[error("媒体错误: {0}")]
+    Media(String),
 }
 
 impl From<reqwest::Error> for Error {
@@ -38,4 +40,3 @@ impl From<reqwest::Error> for Error {
         Error::Http(message)
     }
 }
-

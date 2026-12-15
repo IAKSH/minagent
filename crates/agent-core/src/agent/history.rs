@@ -1,3 +1,4 @@
+use crate::attachment::user_content_with_attachments;
 use crate::llm::{ApiFunction, ApiMessage, ApiToolCall};
 use crate::session::{Role, Session};
 
@@ -14,7 +15,10 @@ pub fn build_messages(session: &Session, system: &str) -> Vec<ApiMessage> {
 
     for message in &session.messages {
         match message.role {
-            Role::User => messages.push(ApiMessage::user(message.content.clone())),
+            Role::User => messages.push(ApiMessage::user(user_content_with_attachments(
+                &message.content,
+                &message.attachments,
+            ))),
             Role::Assistant => {
                 let tool_calls = message
                     .tool_calls
@@ -39,3 +43,44 @@ pub fn build_messages(session: &Session, system: &str) -> Vec<ApiMessage> {
     messages
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::attachment::Attachment;
+    use crate::session::Session;
+    use uuid::Uuid;
+
+    fn sample_attachment() -> Attachment {
+        Attachment {
+            id: Uuid::new_v4().to_string(),
+            name: "notes.md".to_string(),
+            path: "/tmp/ws/.minagent/uploads/session/abc-notes.md".to_string(),
+            mime: "text/markdown".to_string(),
+            size: 128,
+            kind: "file".to_string(),
+        }
+    }
+
+    #[test]
+    fn user_message_includes_attachment_path() {
+        let mut session = Session::new("/tmp/ws");
+        session.append_user_with_attachments("请看看这个".to_string(), vec![sample_attachment()]);
+        let messages = build_messages(&session, "system");
+        assert_eq!(messages.len(), 2);
+        assert!(messages[1].content.starts_with("请看看这个"));
+        assert!(messages[1].content.contains("notes.md"));
+        assert!(messages[1]
+            .content
+            .contains("/tmp/ws/.minagent/uploads/session/abc-notes.md"));
+    }
+
+    #[test]
+    fn attachment_only_message_has_prompt_content() {
+        let mut session = Session::new("/tmp/ws");
+        session.append_user_with_attachments(String::new(), vec![sample_attachment()]);
+        let messages = build_messages(&session, "system");
+        assert!(messages[1].content.starts_with("[用户上传的附件"));
+        assert!(messages[1].content.contains("notes.md"));
+    }
+}

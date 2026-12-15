@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import type {
   AgentEvent,
   AppInfo,
+  Attachment,
   Config,
   PluginInfo,
   PluginUiState,
@@ -20,6 +21,11 @@ export const api = {
   saveConfig: (config: Config) => invoke<Config>("save_config", { config }),
   listModels: () => invoke<string[]>("list_models"),
   appInfo: () => invoke<AppInfo>("app_info"),
+  resolveMediaPath: (path: string, sessionId?: string) =>
+    invoke<string | null>("resolve_media_path", {
+      path,
+      sessionId: sessionId ?? null,
+    }),
 
   listSessions: () => invoke<SessionSummary[]>("list_sessions"),
   getSession: (sessionId: string) => invoke<SessionView>("get_session", { sessionId }),
@@ -27,8 +33,10 @@ export const api = {
   renameSession: (sessionId: string, title: string) =>
     invoke<void>("rename_session", { sessionId, title }),
   deleteSession: (sessionId: string) => invoke<void>("delete_session", { sessionId }),
-  sendMessage: (sessionId: string, text: string) =>
-    invoke<void>("send_message", { sessionId, text }),
+  saveAttachment: (sessionId: string, name: string, mime: string, data: string) =>
+    invoke<Attachment>("save_attachment", { sessionId, name, mime, data }),
+  sendMessage: (sessionId: string, text: string, attachments: Attachment[] = []) =>
+    invoke<void>("send_message", { sessionId, text, attachments }),
   retryTurn: (sessionId: string) => invoke<void>("retry_turn", { sessionId }),
   cancelTurn: () => invoke<void>("cancel_turn"),
   compactSession: (sessionId: string) => invoke<boolean>("compact_session", { sessionId }),
