@@ -21,6 +21,9 @@ use crate::skills::Skill;
 use crate::thinking::ThinkingSplitter;
 use crate::tools::{ToolCtx, ToolRegistry};
 
+const CONTINUATION_PROMPT: &str = "[系统提示] 上一条 assistant 回复在网络中断时被截断。\
+请从上一条回复停下的位置继续完成，不要重复已经输出的内容；如果正文已经结束，直接补充剩余结论。";
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AgentEvent {
@@ -179,11 +182,16 @@ impl Agent {
         });
 
         if input.retry {
-            session.retry_prepare()?;
+            let continue_partial = session.retry_prepare()?;
+            if continue_partial {
+                session.append_hidden_user(CONTINUATION_PROMPT);
+            }
+            sink.persist(session);
         } else if let Some(text) = input.user_text {
             if text.trim().is_empty() && input.attachments.is_empty() {
                 return Err(Error::Config("消息不能为空".to_string()));
             }
+            session.drop_incomplete_tail();
             let message = session.append_user_with_attachments(text, input.attachments);
             sink.persist(session);
             sink.emit(AgentEvent::UserMessage { message });
@@ -315,7 +323,7 @@ impl Agent {
 
             if let Some(error) = stream_error {
                 if !text.is_empty() {
-                    session.append_assistant(text, non_empty(reasoning), Vec::new());
+                    session.append_interrupted_assistant(text, non_empty(reasoning));
                 }
                 sink.persist(session);
                 sink.emit(AgentEvent::Notice {
@@ -542,6 +550,7 @@ mod tests {
 
     enum MockStep {
         Events(Vec<StreamEvent>),
+        EventsThenError(Vec<StreamEvent>),
         Error,
     }
 
@@ -576,6 +585,15 @@ mod tests {
             };
             match step {
                 Some(MockStep::Events(events)) => Box::pin(stream::iter(events.into_iter().map(Ok))),
+                Some(MockStep::EventsThenError(events)) => {
+                    let mut items: Vec<Result<StreamEvent>> =
+                        events.into_iter().map(Ok).collect();
+                    items.push(Err(Error::Api {
+                        status: 500,
+                        message: "mock failure".to_string(),
+                    }));
+                    Box::pin(stream::iter(items))
+                }
                 Some(MockStep::Error) => Box::pin(stream::once(async {
                     Err(Error::Api {
                         status: 500,
@@ -746,7 +764,9 @@ mod tests {
 
     #[tokio::test]
     async fn handles_stream_errors_without_losing_partial_text() {
-        let llm = MockLlm::new(vec![MockStep::Error]);
+        let llm = MockLlm::new(vec![MockStep::EventsThenError(vec![StreamEvent::Text(
+            "partial".to_string(),
+        )])]);
         let mut agent = agent_with(llm, Vec::new());
         let mut session = Session::new(workspace());
         let (mut sink, events) = sink();
@@ -759,12 +779,132 @@ mod tests {
             )
             .await;
         assert!(result.is_err());
-        assert_eq!(session.messages.len(), 1);
+        assert_eq!(session.messages.len(), 2);
+        assert_eq!(session.messages[1].content, "partial");
+        assert!(session.messages[1].interrupted);
         assert!(events
             .lock()
             .unwrap()
             .iter()
             .any(|event| matches!(event, AgentEvent::Notice { level, .. } if level == "error")));
+    }
+
+    #[tokio::test]
+    async fn retry_continues_interrupted_assistant() {
+        let llm = MockLlm::new(vec![
+            MockStep::EventsThenError(vec![StreamEvent::Text("前半".to_string())]),
+            MockStep::Events(vec![
+                StreamEvent::Text("后半".to_string()),
+                StreamEvent::Done,
+            ]),
+        ]);
+        let mut agent = agent_with(llm, Vec::new());
+        let mut session = Session::new(workspace());
+        let (mut sink, _) = sink();
+        let result = agent
+            .run_turn(
+                &mut session,
+                TurnInput::message("hi"),
+                &mut sink,
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(result.is_err());
+        assert_eq!(session.messages.len(), 2);
+        assert_eq!(session.messages[1].content, "前半");
+        assert!(session.messages[1].interrupted);
+
+        let outcome = agent
+            .run_turn(
+                &mut session,
+                TurnInput::retry(),
+                &mut sink,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!outcome.canceled);
+        assert_eq!(session.messages.len(), 4);
+        assert_eq!(session.messages[1].role, crate::session::Role::Assistant);
+        assert_eq!(session.messages[1].content, "前半");
+        assert!(!session.messages[1].interrupted);
+        assert_eq!(session.messages[2].role, crate::session::Role::User);
+        assert!(session.messages[2].hidden);
+        assert!(session.messages[2].content.contains("继续"));
+        assert_eq!(session.messages[3].content, "后半");
+        assert_eq!(
+            session
+                .messages
+                .iter()
+                .filter(|message| message.role == crate::session::Role::User && !message.hidden)
+                .count(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn retry_resumes_from_completed_tool_round() {
+        let llm = MockLlm::new(vec![
+            MockStep::Events(vec![
+                StreamEvent::ToolCallDelta {
+                    index: 0,
+                    id: Some("call_1".to_string()),
+                    name: Some("echo".to_string()),
+                    arguments: Some("{\"x\":1}".to_string()),
+                },
+                StreamEvent::Done,
+            ]),
+            MockStep::Error,
+            MockStep::Events(vec![
+                StreamEvent::Text("final".to_string()),
+                StreamEvent::Done,
+            ]),
+        ]);
+        let mut agent = agent_with(llm, vec![Arc::new(EchoTool)]);
+        let mut session = Session::new(workspace());
+        let (mut sink, _) = sink();
+        let result = agent
+            .run_turn(
+                &mut session,
+                TurnInput::message("go"),
+                &mut sink,
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(result.is_err());
+        assert_eq!(session.messages.len(), 3);
+        assert_eq!(session.stats.tool_calls, 1);
+        assert_eq!(session.messages[2].role, crate::session::Role::Tool);
+
+        let outcome = agent
+            .run_turn(
+                &mut session,
+                TurnInput::retry(),
+                &mut sink,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!outcome.canceled);
+        assert_eq!(session.messages.len(), 4);
+        assert_eq!(session.messages[3].content, "final");
+        assert_eq!(session.stats.tool_calls, 1);
+        assert_eq!(
+            session
+                .messages
+                .iter()
+                .filter(|message| message.role == crate::session::Role::Tool)
+                .count(),
+            1
+        );
+        assert_eq!(
+            session
+                .messages
+                .iter()
+                .filter(|message| message.role == crate::session::Role::User && !message.hidden)
+                .count(),
+            1
+        );
     }
 
     #[tokio::test]
@@ -787,7 +927,7 @@ mod tests {
     async fn compacts_old_messages() {
         let llm = MockLlm::new(Vec::new());
         let mut agent = agent_with(llm, Vec::new());
-        agent.config.context.context_window = 1000;
+        agent.config.context.context_window = 4000;
         agent.config.provider.max_output_tokens = 256;
         agent.config.context.keep_recent_messages = 2;
         let mut session = Session::new(workspace());

@@ -10,6 +10,7 @@ import type {
   ToastMessage,
 } from "../types";
 import { api, errorMessage, listenAgentEvents } from "./ipc";
+import { syncNativeRunActive } from "./nativeChrome";
 
 export interface LiveTool {
   id: string;
@@ -89,6 +90,10 @@ export function useAgent(): AgentController {
     busyRef.current = busy;
   }, [session, busy]);
 
+  useEffect(() => {
+    syncNativeRunActive(busy);
+  }, [busy]);
+
   const refreshSessions = useCallback(async () => {
     const list = await api.listSessions();
     setSessions(list);
@@ -111,6 +116,7 @@ export function useAgent(): AgentController {
     const status = await api.getStatus();
     if (status.running && status.session_id) {
       setBusy(true);
+      syncNativeRunActive(true);
       await loadSession(status.session_id);
       return;
     }
@@ -136,6 +142,7 @@ export function useAgent(): AgentController {
       switch (event.type) {
         case "run_started":
           setBusy(true);
+          syncNativeRunActive(true);
           break;
         case "user_message":
           setSession((prev) =>
@@ -178,6 +185,7 @@ export function useAgent(): AgentController {
         case "turn_finished":
           setSession(event.session);
           setBusy(false);
+          syncNativeRunActive(false);
           setStreamingText("");
           setStreamingReasoning("");
           setLiveTools([]);
@@ -185,6 +193,7 @@ export function useAgent(): AgentController {
           break;
         case "run_finished":
           setBusy(false);
+          syncNativeRunActive(false);
           if (event.error) {
             setError(event.error);
           } else if (event.canceled) {
@@ -238,6 +247,31 @@ export function useAgent(): AgentController {
     return () => window.clearTimeout(timer);
   }, [notice]);
 
+  // Android 切回前台时校准运行状态：如果后台期间事件没有送达或运行已结束，
+  // 重新拉取会话并停止前台服务，避免界面卡在 busy 或通知残留。
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== "visible") return;
+      api
+        .getStatus()
+        .then((status) => {
+          setBusy(status.running);
+          syncNativeRunActive(status.running);
+          if (status.running) return;
+          const current = sessionRef.current;
+          if (current) {
+            loadSession(current.id).catch(() => undefined);
+            refreshSessions().catch(() => undefined);
+          }
+        })
+        .catch(() => undefined);
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [loadSession, refreshSessions]);
+
   const send = useCallback(async (text: string, files: File[] = []) => {
     const trimmed = text.trim();
     if (!trimmed && files.length === 0) return;
@@ -249,6 +283,7 @@ export function useAgent(): AgentController {
       }
       setError(null);
       setBusy(true);
+      syncNativeRunActive(true);
       setStreamingText("");
       setStreamingReasoning("");
       setLiveTools([]);
@@ -262,6 +297,7 @@ export function useAgent(): AgentController {
       await api.sendMessage(current.id, trimmed, attachments);
     } catch (err) {
       setBusy(false);
+      syncNativeRunActive(false);
       setError(errorMessage(err));
       throw err;
     }
@@ -281,9 +317,11 @@ export function useAgent(): AgentController {
     try {
       setError(null);
       setBusy(true);
+      syncNativeRunActive(true);
       await api.retryTurn(current.id);
     } catch (err) {
       setBusy(false);
+      syncNativeRunActive(false);
       setError(errorMessage(err));
     }
   }, []);
@@ -440,4 +478,3 @@ export function findToolResult(
     (message) => message.role === "tool" && message.tool_call_id === toolCallId,
   );
 }
-

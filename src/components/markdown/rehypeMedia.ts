@@ -39,6 +39,7 @@ const SOURCE_ATTRIBUTES = new Set(["src", "type"]);
 
 const MEDIA_OPENING = /^<(video|audio)\b/i;
 const MEDIA_CLOSING = /^<\/(video|audio|source)\s*>$/i;
+const IMAGE_CLOSING = /^<\/img\s*>$/i;
 const MEDIA_CLOSING_ANYWHERE = /<\/(video|audio)\s*>/i;
 
 function element(tagName: string, properties: Record<string, unknown>): HastNode {
@@ -172,7 +173,11 @@ function previousIsMediaElement(children: HastNode[], index: number): boolean {
     const sibling = children[cursor];
     if (isWhitespaceText(sibling)) continue;
     if (sibling.type !== "element") return false;
-    return sibling.tagName === "video" || sibling.tagName === "audio";
+    return (
+      sibling.tagName === "img" ||
+      sibling.tagName === "video" ||
+      sibling.tagName === "audio"
+    );
   }
   return false;
 }
@@ -186,6 +191,17 @@ function transformChildren(parent: HastNode): void {
 
     if (child.type === "raw" && typeof child.value === "string") {
       const value = child.value.trim();
+
+      // raw HTML 里的 <img> 是独立 raw 节点，不会变成 Markdown 的 img 元素；
+      // 这里只接受完整的一个 <img> 标签，属性仍走白名单。
+      if (/^<img\b/i.test(value)) {
+        const image = mediaFromRawHtml(value);
+        if (image) {
+          children.splice(index, 1, image);
+          index += 1;
+          continue;
+        }
+      }
 
       if (MEDIA_OPENING.test(value)) {
         // 合并被 mdast 拆开的 opening tag / <source> / closing tag
@@ -209,7 +225,10 @@ function transformChildren(parent: HastNode): void {
           index += 1;
           continue;
         }
-      } else if (MEDIA_CLOSING.test(value) && previousIsMediaElement(children, index)) {
+      } else if (
+        (MEDIA_CLOSING.test(value) || IMAGE_CLOSING.test(value)) &&
+        previousIsMediaElement(children, index)
+      ) {
         children.splice(index, 1);
         continue;
       }

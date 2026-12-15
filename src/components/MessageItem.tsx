@@ -3,6 +3,7 @@ import type { LiveTool } from "../lib/useAgent";
 import type { PluginsController } from "../lib/usePlugins";
 import type { Message, View } from "../types";
 import Attachments from "./Attachments";
+import CopyButton from "./CopyButton";
 import Markdown from "./Markdown";
 import SlotItems from "./SlotItems";
 import ToolCard from "./ToolCard";
@@ -31,15 +32,22 @@ export default function MessageItem({
   if (message.role === "user") {
     return (
       <article className="message user">
-        <div className="bubble">
-          {message.attachments && message.attachments.length > 0 ? (
-            <Attachments
-              attachments={message.attachments}
-              sessionId={sessionId}
-            />
-          ) : null}
-          {message.content ? (
-            <Markdown text={message.content} sessionId={sessionId} breaks />
+        <div className="user-stack">
+          <div className="bubble">
+            {message.attachments && message.attachments.length > 0 ? (
+              <Attachments
+                attachments={message.attachments}
+                sessionId={sessionId}
+              />
+            ) : null}
+            {message.content ? (
+              <Markdown text={message.content} sessionId={sessionId} breaks />
+            ) : null}
+          </div>
+          {message.content.trim() ? (
+            <div className="message-footer">
+              <CopyButton text={message.content} />
+            </div>
           ) : null}
         </div>
       </article>
@@ -80,7 +88,10 @@ export default function MessageItem({
             />
           );
         })}
-        <SlotItems slot="message_actions" plugins={plugins} navigate={navigate} compact />
+        <div className="message-footer">
+          {message.content.trim() ? <CopyButton text={message.content} /> : null}
+          <SlotItems slot="message_actions" plugins={plugins} navigate={navigate} compact />
+        </div>
       </div>
     </article>
   );

@@ -14,11 +14,14 @@ import type {
   SessionSummary,
   SessionView,
   SkillInfo,
+  WebConfig,
 } from "../types";
 
 export const api = {
   getConfig: () => invoke<Config>("get_config"),
   saveConfig: (config: Config) => invoke<Config>("save_config", { config }),
+  testWebSearch: (config: WebConfig, query: string) =>
+    invoke<string>("test_web_search", { config, query }),
   listModels: () => invoke<string[]>("list_models"),
   appInfo: () => invoke<AppInfo>("app_info"),
   resolveMediaPath: (path: string, sessionId?: string) =>

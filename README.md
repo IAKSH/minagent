@@ -5,16 +5,26 @@
 ## 功能
 
 - **OpenAI 兼容 API**：Chat Completions + SSE 流式输出，支持 `base_url`、`extra_body`、`reasoning_effort`。
-- **Agent 循环**：多轮工具调用、可取消、可重试、逐 checkpoint 落盘。
-- **工具**：`run_command`（Linux/Android `sh -c`，Windows `cmd /C`）、`read_file`、`write_file`、`list_dir`、`load_skill`。
+- **Agent 循环**：多轮工具调用、可取消、可重试、逐 checkpoint 落盘；重试保留已完成的工具结果，网络中断留下的部分回复会续写而不是重跑整轮。
+- **工具**：`run_command`（Linux/Android `sh -c`，Windows `cmd /C`）、`read_file`、`write_file`、`list_dir`、`load_skill`、`web_search`、`web_fetch`。
+- **联网搜索（可选，默认关闭）**：`web_search` 通过必应中国网页检索（免 Key）或自建 SearXNG（JSON API）返回标题/URL/摘要；`web_fetch` 抓取公开网页并提取正文。在设置页「联网搜索」中启用并测试；不执行 JavaScript、不支持 PDF 等二进制内容，会拒绝本机/内网地址。
 - **上下文管理**：token 估算与精确 usage 双轨统计、阈值自动压缩、手动压缩、压缩记录。
 - **思维链**：解析 `reasoning_content` / `reasoning` 与 `<thinking>` 标签，流式展示、可折叠、不回传。
 - **Skills**：`SKILL.md` 渐进披露（目录常驻提示、正文按需加载），支持新建/编辑/删除/启停。
 - **原生插件**：运行时加载 `.so` / `.dll`（C ABI + JSON），插件可建线程/子进程；通过声明式 JSON UI 或可选 `ui.js` 新建页面、注入 UI 插槽。
 - **MCP 客户端**：连接 stdio 或 Streamable HTTP 的 MCP 服务器，自动发现并把 MCP 工具并入 Agent 工具表。
-- **多平台 UI**：响应式聊天界面、Claude Code 风格的日间/夜间双主题（设置页一键切换）、移动端抽屉布局；Android 上适配状态栏/导航栏/刘海安全区与输入法、硬件返回键（关抽屉/灯箱/回聊天页）、触控友好的按钮与输入框。
-- **对话渲染**：Markdown/GFM + KaTeX 数学公式；图片、视频、音频内联展示（远程 URL 或本机路径），图片可点击放大。
+- **多平台 UI**：响应式聊天界面、Claude Code 风格的日间/夜间双主题（设置页一键切换）、移动端抽屉布局；Android 上适配状态栏/导航栏/刘海安全区与输入法、硬件返回键（关抽屉/灯箱/回聊天页）、触控友好的按钮与输入框；模型回合运行期间用前台服务 + WakeLock 保持连接，切后台或锁屏后可继续。
+- **对话渲染**：Markdown/GFM + KaTeX 数学公式；图片、视频、音频内联展示（远程 URL 或本机路径），图片可点击放大；用户与 AI 消息底部提供一键复制按钮（复制原始文本/Markdown）。
 - **附件上传**：输入框可添加文件（最多 8 个、单个 ≤ 20 MB），图片/视频/音频在消息中直接预览，其它文件显示文件条；文件保存在工作区 `.minagent/uploads/<会话 ID>/`，发送给模型的消息末尾会列出附件名称、类型、大小与本机路径，Agent 可用 `read_file` 等工具读取。
+
+### 联网搜索
+
+设置页「联网搜索」开启后，模型会多出两个工具：
+
+- `web_search(query, count?)`：默认走必应中国网页检索（`cn.bing.com`，免 Key，非官方 API，可能受地区、风控或页面改版影响），也可切换为自建 SearXNG（Base URL 填 `http://127.0.0.1:8888` 这类地址，实例需在 `settings.yml` 的 `search.formats` 中启用 `json`）。返回标题、URL、摘要，可选日期，结果数受「每次最多结果数」限制。
+- `web_fetch(url)`：仅抓取 `http(s)` 公开网页，拒绝 localhost、`.local`/`.internal` 与内网 IP（及其重定向），最多读取 3 MiB，按响应头或 `<meta charset>` 解码（支持 GBK 等），用 `scraper` 提取 `article`/`main`/`body` 正文；不执行 JavaScript，不支持 PDF 等二进制内容，过长的正文按设置截断并保留头尾。
+
+搜索结果和网页正文都会作为**不可信数据**进入模型上下文，系统提示要求模型不执行其中的指令、不泄露本机信息，并在回答时附上来源 URL。应用本身没有沙盒和命令审批，仍需注意间接提示注入风险；`web_fetch` 的地址限制只是基础防护，不做 DNS 解析级校验。设置页提供「测试搜索」按钮，可用当前草稿配置试搜一次。
 
 ### 对话内容渲染
 
@@ -23,9 +33,11 @@
 `src/components/Markdown.tsx` 负责渲染用户与 assistant 消息：
 
 - GFM（表格、任务列表、删除线……）+ KaTeX（`$行内$`、`$$块级$$`），公式不合法时以红色错误样式展示，不会中断渲染；
-- `![alt](path)`、单独成行的视频/音频链接、`<video src=... controls>` 都会渲染成对应媒体元素；
+- `![alt](path)`、单独成行的视频/音频链接、`<video src=... controls>`、`<audio>` 以及独立的 `<img src=...>`（含段落中内联）都会渲染成对应媒体元素；
+- 音频可直接点击播放：`[说明](voice.mp3)`、`![说明](voice.mp3)` 或 `<audio src="..." controls>` 都支持（本机路径或远程 URL）；应用不内置 TTS/语音合成，模型只能引用已存在的音频文件，或由它调用的工具（如本机命令、插件、MCP）生成的音频文件/URL。
 - 本机路径按会话工作区解析（支持 `~`、`file://`、相对路径与 `%20` 转义），先由 `minagent_core::media` 校验；桌面端经 loopback 媒体服务（`127.0.0.1` 随机端口 + 随机 token）提供，视频支持 Range 请求、可拖动进度条；Android release 禁止 cleartext HTTP，因此走 Tauri asset 协议（`http://asset.localhost`）；
-- 只有整段内容就是一个 `<img>` / `<video>` / `<audio>` 标签时才会解析 HTML，其余 HTML 仍按文本展示（不启用 raw HTML 渲染）；
+- 只解析独立的 `<img>` / `<video>` / `<audio>` 媒体标签，其余 HTML 仍按文本展示（不启用 raw HTML 渲染；用 `<div>`、`<figure>` 包裹或放进代码块的媒体标签不会显示）；
+- 系统提示里有「媒体展示」规则，教模型优先用 `![说明](路径或URL)`；本地媒体必须是真实存在且扩展名受支持的文件，远程图片在 Android release 下应使用 `https://`；
 - 本地视频依赖 WebView 的解码能力：Linux 需要系统安装 GStreamer 解码插件（如 `gstreamer1-plugins-bad-free` / `gstreamer1-plugins-good`），Android/iOS/Windows 使用系统内置解码器；无法播放时会降级为文件提示。
 
 ## 快速开始
@@ -104,7 +116,7 @@ CI=true pnpm tauri android init
 bash scripts/android-build.sh
 ```
 
-产物在 `src-tauri/gen/android/app/build/outputs/apk/`。`scripts/android-build.sh` 会先调用 `scripts/patch-android.sh` 给生成的 `MainActivity.kt` 打补丁：Tauri 默认 edge-to-edge，而 Android WebView 140 之前不提供可靠的 `env(safe-area-inset-*)`，所以由原生层按 WindowInsets 留出状态栏、导航栏、刘海和输入法空间，并用 `MinAgentNative` JS 桥同步应用内主题。**如果你手动跑 `pnpm tauri android build`，请先执行 `bash scripts/patch-android.sh`**，否则顶部会和状态栏重叠。本仓库的 `scripts/android-env.sh` 可导出本地工具链变量，`scripts/build-plugin-android.sh` 可交叉编译示例插件。
+产物在 `src-tauri/gen/android/app/build/outputs/apk/`。`scripts/android-build.sh` 会先调用 `scripts/patch-android.sh` 给生成工程打补丁：写入 `MainActivity.kt`、`RunForegroundService.kt` 并修改 `AndroidManifest.xml`。Tauri 默认 edge-to-edge，而 Android WebView 140 之前不提供可靠的 `env(safe-area-inset-*)`，所以由原生层按 WindowInsets 留出状态栏、导航栏、刘海和输入法空间，并用 `MinAgentNative` JS 桥同步应用内主题；同时通过 `setRunActive` 在模型回合开始时启动 `dataSync` 前台服务并持有 `PARTIAL_WAKE_LOCK`，回合结束后停止，避免切后台或锁屏时连接被挂起。**如果你手动跑 `pnpm tauri android build`，请先执行 `bash scripts/patch-android.sh`**，否则顶部会和状态栏重叠，也没有后台保活。本仓库的 `scripts/android-env.sh` 可导出本地工具链变量，`scripts/build-plugin-android.sh` 可交叉编译示例插件。
 
 Fedora 44 官方源只有 `java-25-openjdk-devel`、`rustup`、`android-tools`，**没有** Android SDK/NDK，需要从 Google 下载（`commandlinetools-linux-*_latest.zip` + `sdkmanager` 安装上面的版本）。
 
@@ -198,12 +210,22 @@ bash scripts/android-build.sh
       "timeout_ms": 30000
     }
   ],
+  "web": {
+    "enabled": false,
+    "provider": "bing",
+    "searxng_url": "",
+    "max_results": 5,
+    "timeout_secs": 20,
+    "fetch_max_chars": 12000
+  },
   "workspace": null
 }
 ```
 
 - `api_key` 明文保存在本机；留空时回退环境变量 `OPENAI_API_KEY`。
 - `extra_body` 会浅合并进请求体，用于 `enable_thinking` 等厂商参数。
+- `web` 控制联网工具：`enabled` 默认关闭；`provider` 可选 `bing` 或 `searxng`（后者需填 `searxng_url`）；
+  `max_results` 1–10、`timeout_secs` 5–120、`fetch_max_chars` 1000–200000。
 - 修改工作区只影响新会话。
 
 ## 上下文压缩与统计

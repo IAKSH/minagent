@@ -1,6 +1,7 @@
 pub mod files;
 pub mod shell;
 pub mod skill_tool;
+pub mod web;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -99,7 +100,10 @@ impl ToolRegistry {
         if skills.iter().any(|skill| skill.enabled) {
             tools.push(Arc::new(skill_tool::LoadSkillTool::new(skills.to_vec())));
         }
-        let _ = config;
+        if config.web.enabled {
+            tools.push(Arc::new(web::WebSearchTool::new(config.web.clone())));
+            tools.push(Arc::new(web::WebFetchTool::new(config.web.clone())));
+        }
         tools
     }
 }
@@ -188,5 +192,23 @@ mod tests {
         assert_eq!(resolve_path(workspace, "a.txt"), PathBuf::from("/tmp/workspace/a.txt"));
         assert_eq!(resolve_path(workspace, "/etc/hosts"), PathBuf::from("/etc/hosts"));
     }
-}
 
+    #[test]
+    fn registers_web_tools_only_when_enabled() {
+        let mut config = Config::default();
+        let names = |tools: Vec<Arc<dyn Tool>>| {
+            tools
+                .iter()
+                .map(|tool| tool.spec().name)
+                .collect::<Vec<_>>()
+        };
+        let disabled = names(ToolRegistry::default_tools(&config, &[]));
+        assert!(!disabled.iter().any(|name| name == "web_search"));
+        assert!(!disabled.iter().any(|name| name == "web_fetch"));
+
+        config.web.enabled = true;
+        let enabled = names(ToolRegistry::default_tools(&config, &[]));
+        assert!(enabled.iter().any(|name| name == "web_search"));
+        assert!(enabled.iter().any(|name| name == "web_fetch"));
+    }
+}

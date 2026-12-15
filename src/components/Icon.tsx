@@ -20,6 +20,7 @@ export type IconName =
   | "folder"
   | "refresh"
   | "check"
+  | "copy"
   | "alert"
   | "terminal"
   | "book"
@@ -97,6 +98,12 @@ const paths: Record<IconName, ReactNode> = {
   ),
   refresh: <path d="M20 11a8 8 0 1 0-.7 4M20 5v6h-6" />,
   check: <path d="M20 6 9 17l-5-5" />,
+  copy: (
+    <>
+      <rect x="9" y="9" width="11" height="11" rx="2" />
+      <path d="M5 15V6a2 2 0 0 1 2-2h8" />
+    </>
+  ),
   alert: (
     <>
       <path d="M12 3 2.8 19h18.4L12 3Z" />

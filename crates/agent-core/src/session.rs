@@ -47,7 +47,17 @@ pub struct Message {
     pub attachments: Vec<Attachment>,
     #[serde(default)]
     pub is_error: bool,
+    /// assistant 回复因流式传输中断而只写入了部分内容；重试时应在其后继续。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub interrupted: bool,
+    /// 仅发给模型、不在聊天界面展示的合成消息（例如续写提示）。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hidden: bool,
     pub created_at: DateTime<Utc>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl Message {
@@ -61,6 +71,8 @@ impl Message {
             tool_call_id: None,
             attachments: Vec::new(),
             is_error: false,
+            interrupted: false,
+            hidden: false,
             created_at: Utc::now(),
         }
     }
@@ -97,6 +109,12 @@ impl Message {
         let mut message = Self::base(Role::Tool, content.into());
         message.tool_call_id = Some(tool_call_id.into());
         message.is_error = is_error;
+        message
+    }
+
+    pub fn hidden_user(content: impl Into<String>) -> Self {
+        let mut message = Self::base(Role::User, content.into());
+        message.hidden = true;
         message
     }
 }
@@ -224,6 +242,25 @@ impl Session {
         message
     }
 
+    pub fn append_interrupted_assistant(
+        &mut self,
+        content: String,
+        reasoning: Option<String>,
+    ) -> Message {
+        let mut message = Message::assistant(content, reasoning, Vec::new());
+        message.interrupted = true;
+        self.messages.push(message.clone());
+        self.touch();
+        message
+    }
+
+    pub fn append_hidden_user(&mut self, content: impl Into<String>) -> Message {
+        let message = Message::hidden_user(content);
+        self.messages.push(message.clone());
+        self.touch();
+        message
+    }
+
     pub fn append_tool(
         &mut self,
         tool_call_id: impl Into<String>,
@@ -236,13 +273,87 @@ impl Session {
         message
     }
 
-    pub fn retry_prepare(&mut self) -> Result<()> {
-        let Some(index) = self.messages.iter().rposition(|message| message.role == Role::User) else {
+    /// 丢弃尾部没有完整 tool 结果的 tool_calls 组（例如进程在工具执行期间被杀），
+    /// 避免把不完整的工具调用历史发给模型。
+    pub fn drop_incomplete_tail(&mut self) {
+        loop {
+            let Some(last) = self.messages.last() else {
+                return;
+            };
+            let last_is_tool = last.role == Role::Tool;
+            let last_is_tool_calls =
+                last.role == Role::Assistant && !last.tool_calls.is_empty();
+            if last_is_tool_calls {
+                self.messages.pop();
+                self.touch();
+                continue;
+            }
+            if !last_is_tool {
+                return;
+            }
+            let anchor = self
+                .messages
+                .iter()
+                .rposition(|message| {
+                    message.role == Role::Assistant && !message.tool_calls.is_empty()
+                });
+            let Some(anchor) = anchor else {
+                while matches!(self.messages.last(), Some(message) if message.role == Role::Tool) {
+                    self.messages.pop();
+                }
+                self.touch();
+                continue;
+            };
+            let expected: Vec<&str> = self.messages[anchor]
+                .tool_calls
+                .iter()
+                .map(|call| call.id.as_str())
+                .collect();
+            let tool_ids: Vec<&str> = self.messages[anchor + 1..]
+                .iter()
+                .filter(|message| message.role == Role::Tool)
+                .filter_map(|message| message.tool_call_id.as_deref())
+                .collect();
+            if expected.iter().all(|id| tool_ids.contains(id)) {
+                return;
+            }
+            self.messages.truncate(anchor);
+            self.touch();
+        }
+    }
+
+    /// 重试前整理会话：保留已完成的 assistant / tool 结果，只丢弃尾部不完整的部分。
+    /// 返回 `true` 表示尾部是被中断的 assistant 文本，调用方应追加续写提示后继续。
+    pub fn retry_prepare(&mut self) -> Result<bool> {
+        self.drop_incomplete_tail();
+        loop {
+            let Some(last) = self.messages.last() else {
+                break;
+            };
+            if last.role != Role::Assistant {
+                break;
+            }
+            if last.tool_calls.is_empty() {
+                if last.interrupted {
+                    if let Some(message) = self.messages.last_mut() {
+                        message.interrupted = false;
+                    }
+                    self.touch();
+                    return Ok(true);
+                }
+                self.messages.pop();
+                self.touch();
+            } else {
+                // 没有紧跟 tool 结果的 assistant tool_calls 属于未完成的上一轮。
+                self.messages.pop();
+                self.touch();
+            }
+        }
+        if !self.messages.iter().any(|message| message.role == Role::User) {
             return Err(Error::Session("没有可重试的用户消息".to_string()));
-        };
-        self.messages.truncate(index + 1);
+        }
         self.touch();
-        Ok(())
+        Ok(false)
     }
 
     pub fn last_user_message(&self) -> Option<&Message> {
@@ -254,7 +365,7 @@ impl Session {
             id: self.id,
             title: self.title.clone(),
             updated_at: self.updated_at,
-            message_count: self.messages.len(),
+            message_count: self.messages.iter().filter(|message| !message.hidden).count(),
         }
     }
 
@@ -266,3 +377,74 @@ impl Session {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tool_call(id: &str) -> ToolCall {
+        ToolCall {
+            id: id.to_string(),
+            name: "echo".to_string(),
+            arguments: "{}".to_string(),
+        }
+    }
+
+    #[test]
+    fn retry_keeps_completed_tool_round() {
+        let mut session = Session::new("/tmp");
+        session.append_user("hi".to_string());
+        session.append_assistant(
+            String::new(),
+            None,
+            vec![tool_call("call_1")],
+        );
+        session.append_tool("call_1", "ok", false);
+        assert!(!session.retry_prepare().unwrap());
+        assert_eq!(session.messages.len(), 3);
+    }
+
+    #[test]
+    fn retry_drops_incomplete_tool_tail() {
+        let mut session = Session::new("/tmp");
+        session.append_user("hi".to_string());
+        session.append_assistant(
+            String::new(),
+            None,
+            vec![tool_call("call_1"), tool_call("call_2")],
+        );
+        session.append_tool("call_1", "ok", false);
+        assert!(!session.retry_prepare().unwrap());
+        assert_eq!(session.messages.len(), 1);
+        assert_eq!(session.messages[0].role, Role::User);
+    }
+
+    #[test]
+    fn retry_drops_trailing_unanswered_tool_calls() {
+        let mut session = Session::new("/tmp");
+        session.append_user("hi".to_string());
+        session.append_assistant(
+            String::new(),
+            None,
+            vec![tool_call("call_1")],
+        );
+        assert!(!session.retry_prepare().unwrap());
+        assert_eq!(session.messages.len(), 1);
+    }
+
+    #[test]
+    fn retry_marks_interrupted_assistant_for_continuation() {
+        let mut session = Session::new("/tmp");
+        session.append_user("hi".to_string());
+        session.append_interrupted_assistant("partial".to_string(), None);
+        assert!(session.retry_prepare().unwrap());
+        assert_eq!(session.messages.len(), 2);
+        assert!(!session.messages[1].interrupted);
+    }
+
+    #[test]
+    fn retry_without_user_message_fails() {
+        let mut session = Session::new("/tmp");
+        session.append_assistant("hello".to_string(), None, Vec::new());
+        assert!(session.retry_prepare().is_err());
+    }
+}

@@ -148,6 +148,62 @@ impl Default for UiConfig {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WebSearchProvider {
+    #[default]
+    Bing,
+    Searxng,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WebConfig {
+    pub enabled: bool,
+    pub provider: WebSearchProvider,
+    pub searxng_url: String,
+    pub max_results: usize,
+    pub timeout_secs: u64,
+    pub fetch_max_chars: usize,
+}
+
+impl Default for WebConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            provider: WebSearchProvider::Bing,
+            searxng_url: String::new(),
+            max_results: 5,
+            timeout_secs: 20,
+            fetch_max_chars: 12_000,
+        }
+    }
+}
+
+impl WebConfig {
+    pub fn normalize(&mut self) {
+        self.searxng_url = self.searxng_url.trim().trim_end_matches('/').to_string();
+        self.max_results = self.max_results.clamp(1, 10);
+        self.timeout_secs = self.timeout_secs.clamp(5, 120);
+        self.fetch_max_chars = self.fetch_max_chars.clamp(1_000, 200_000);
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        if self.provider == WebSearchProvider::Searxng {
+            let url = self.searxng_url.trim();
+            if url.is_empty() {
+                return Err(Error::Config("SearXNG 地址不能为空".to_string()));
+            }
+            let parsed = reqwest::Url::parse(url)
+                .map_err(|_| Error::Config("SearXNG 地址不是合法 URL".to_string()))?;
+            if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+                return Err(Error::Config("SearXNG 地址必须是 http(s) URL".to_string()));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -159,6 +215,7 @@ pub struct Config {
     pub skills_disabled: Vec<String>,
     pub plugins_disabled: Vec<String>,
     pub mcp_servers: Vec<McpServerConfig>,
+    pub web: WebConfig,
     pub workspace: Option<String>,
 }
 
@@ -173,6 +230,7 @@ impl Default for Config {
             skills_disabled: Vec::new(),
             plugins_disabled: Vec::new(),
             mcp_servers: Vec::new(),
+            web: WebConfig::default(),
             workspace: None,
         }
     }
@@ -324,6 +382,7 @@ impl Config {
         self.agent.max_tool_output_chars = self.agent.max_tool_output_chars.clamp(1000, 500_000);
         self.agent.shell_timeout_secs = self.agent.shell_timeout_secs.clamp(1, 3600);
         self.agent.plugin_timeout_ms = self.agent.plugin_timeout_ms.clamp(1000, 600_000);
+        self.web.normalize();
         if let Some(workspace) = &self.workspace {
             if workspace.trim().is_empty() {
                 self.workspace = None;
@@ -340,6 +399,13 @@ impl Config {
         }
     }
 
+    pub fn validate_web(&self) -> Result<()> {
+        if self.web.enabled {
+            self.web.validate()?;
+        }
+        Ok(())
+    }
+
     pub fn validate_for_request(&self) -> Result<()> {
         if self.api_key().is_empty() {
             return Err(Error::Config("未配置 API Key，请在设置中填写".to_string()));
@@ -350,5 +416,46 @@ impl Config {
             return Err(Error::Config("Base URL 必须以 http:// 或 https:// 开头".to_string()));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_config_without_web_defaults_to_disabled_bing() {
+        let config: Config = serde_json::from_str("{}").unwrap();
+        assert!(!config.web.enabled);
+        assert_eq!(config.web.provider, WebSearchProvider::Bing);
+        assert_eq!(config.web.max_results, 5);
+    }
+
+    #[test]
+    fn validates_and_normalizes_web_config() {
+        let mut config = Config::default();
+        config.web.provider = WebSearchProvider::Searxng;
+        config.web.searxng_url = " http://127.0.0.1:8888/ ".to_string();
+        config.web.enabled = true;
+        config.normalize();
+        assert_eq!(config.web.searxng_url, "http://127.0.0.1:8888");
+        assert!(config.validate_web().is_ok());
+
+        config.web.searxng_url.clear();
+        assert!(config.validate_web().is_err());
+        config.web.enabled = false;
+        assert!(config.validate_web().is_ok());
+    }
+
+    #[test]
+    fn clamps_web_limits() {
+        let mut config = Config::default();
+        config.web.max_results = 99;
+        config.web.timeout_secs = 1;
+        config.web.fetch_max_chars = 1;
+        config.normalize();
+        assert_eq!(config.web.max_results, 10);
+        assert_eq!(config.web.timeout_secs, 5);
+        assert_eq!(config.web.fetch_max_chars, 1000);
     }
 }

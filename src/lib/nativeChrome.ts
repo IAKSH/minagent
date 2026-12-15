@@ -1,5 +1,6 @@
 interface NativeChromeBridge {
   applyTheme?: (background: string, isDark: boolean) => void;
+  setRunActive?: (active: boolean) => void;
 }
 
 declare global {
@@ -68,6 +69,20 @@ export function syncNativeChrome(theme: "light" | "dark"): void {
 
   try {
     bridge.applyTheme(background, theme === "dark");
+  } catch {
+    // 原生桥不可用时不影响页面渲染。
+  }
+}
+
+/**
+ * 通知 Android 原生层当前是否有模型回合在运行：运行期间由前台服务 + WakeLock
+ * 保持进程和网络，避免切后台/锁屏时断流。桌面端没有这个桥，直接忽略。
+ */
+export function syncNativeRunActive(active: boolean): void {
+  const bridge = typeof window !== "undefined" ? window.MinAgentNative : undefined;
+  if (!bridge?.setRunActive) return;
+  try {
+    bridge.setRunActive(active);
   } catch {
     // 原生桥不可用时不影响页面渲染。
   }

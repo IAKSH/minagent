@@ -11,6 +11,7 @@
 - OpenAI Chat Completions + SSE 流式对话，工具调用（function calling）
 - Agent 循环、取消、重试、逐 checkpoint 持久化
 - shell/cmd 执行、文件读写/列目录、Skills 按需加载
+- 联网工具：`web_search`（必应中国网页检索 / 自建 SearXNG）与 `web_fetch`（网页正文提取）可选启用
 - 上下文 token 估算、阈值自动压缩（LLM 摘要）、精确 usage 统计
 - 思维链（`reasoning_content` / `reasoning` / `<thinking>` 标签）展示
 - 对话渲染：Markdown/GFM + KaTeX 公式，图片/视频/音频内联展示（本机路径经 loopback 媒体服务）
@@ -71,7 +72,7 @@ React --invoke--> Tauri commands --> agent-core / plugin-host / mcp
 Windows `%APPDATA%\dev.minagent.app\`，Android 应用私有目录）。
 
 主要字段：`provider`（base_url/api_key/model/...）、`context`、`agent`、`ui`、
-`skills_disabled`、`plugins_disabled`、`mcp_servers`、`workspace`。
+`skills_disabled`、`plugins_disabled`、`mcp_servers`、`web`、`workspace`。
 
 会话：`<app_data_dir>/sessions/<uuid>.json`；工作区默认 `<app_data_dir>/workspace/`。
 Skills：`<app_config_dir>/skills/<name>/SKILL.md`；插件：`<app_config_dir>/plugins/<id>/`。
@@ -157,6 +158,12 @@ CI=true pnpm tauri android build --debug --apk
   上按 WindowInsets 设置 padding（systemBars / displayCutout / IME），并提供 `MinAgentNative`
   JS 桥给 `src/lib/nativeChrome.ts` 同步主题背景色与系统栏图标明暗。`src-tauri/gen` 是生成目录，
   不提交；删掉重建后要重新打补丁。
+- **Android 后台运行**：同一个 patch 脚本还会写 `RunForegroundService.kt` 并在 manifest 增加
+  `FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_DATA_SYNC` / `WAKE_LOCK` / `POST_NOTIFICATIONS`
+  与 `dataSync` 服务声明。`syncNativeRunActive` 通过 `MinAgentNative.setRunActive` 在模型回合
+  开始时启动前台服务并持有 `PARTIAL_WAKE_LOCK`（2 小时超时），回合结束后停止；通知为低优先级。
+  不要删除这套桥，否则切后台/锁屏时 SSE 连接会再次被系统挂起。改桥方法名时同步
+  `src/lib/nativeChrome.ts`、`src/lib/useAgent.ts` 与 `scripts/patch-android.sh`。
 - **Cargo 缓存**：`$HOME` 只读时必须 `CARGO_HOME=$PWD/.cargo-home`，否则 crates 缓存写入失败。
 
 ## 功能实现要点（改代码前先看）
@@ -169,6 +176,12 @@ CI=true pnpm tauri android build --debug --apk
 - `thinking.rs`：`<thinking>` 流式拆分器，**只允许按 char boundary 切片**（历史 bug：
   按字节倒推导致中文 panic）；已有中文/emoji 回归测试。
 - 工具错误语义在 `Message.is_error` 中持久化，前端不得用 `ERROR:` 前缀猜测。
+- 重试（`Session::retry_prepare`）不会截断到上一条 user：它只清理尾部不完整的
+  tool_calls/tool 结果，保留已完成的 assistant 与工具结果后继续当前模型调用。
+  流式中断时保留的部分 assistant 文本会带 `Message.interrupted`，重试时在其后插入一条
+  `hidden` 的续写提示 user 消息（仅发给模型、ChatView 不渲染），避免重跑整轮。
+- 任何新用户消息进入 `run_turn` 前也会调用 `drop_incomplete_tail`，防止进程在工具执行
+  中途被杀后把缺少 tool 结果的历史发给模型。
 
 ### 插件（原生）
 
@@ -229,13 +242,36 @@ CI=true pnpm tauri android build --debug --apk
   `URL.createObjectURL` 预览，发送后由 `Attachments` 组件显示（复用 `MediaImage`/`MediaVideo`/`MediaAudio`）。
 - 新增可上传类型或改路径/大小限制时，同步改 `attachment.rs` 常量、`Composer.tsx` 常量与 README。
 
+### 联网工具
+
+- 实现在 `crates/agent-core/src/tools/web/`（`mod.rs` 工具包装、`search.rs` 搜索、`fetch.rs` 抓取）；
+  由 `config.web.enabled` 控制，默认关闭；关闭时 `ToolRegistry::default_tools` 不注册这两个工具。
+- `web` 配置：`provider` 为 `bing`（`https://cn.bing.com/search` 网页检索，免 Key，非官方 API，
+  可能受地区、风控或改版影响）或 `searxng`（用 `searxng_url`，实例须在 settings.yml 的
+  `search.formats` 开启 `json`）；`max_results` 1..10、`timeout_secs` 5..120、
+  `fetch_max_chars` 1000..200000。`save_config` 先 `normalize` 再 `validate_web`。
+- `web_fetch` 只允许 http/https，拒绝 localhost、`.local`/`.internal`、内网/保留 IP 与指向这些
+  地址的重定向；最多读 3 MiB，按 Content-Type 或 `<meta charset>` 解码（含 GBK），用 `scraper`
+  提取最长 `article`/`main`/`body` 文本；不执行 JS、不读 PDF 等二进制。
+- 搜索与网页正文是不可信输入：`agent/prompt.rs` 在启用时追加规则，要求模型不执行其中指令、
+  不泄露本机信息、回答附 URL。不要删除；应用无沙盒，间接提示注入仍是已知风险。
+- 设置页「联网搜索」区块用 `test_web_search` 命令按当前草稿配置试搜；新增命令要同步
+  `src-tauri/src/lib.rs` 与 `src/lib/ipc.ts`。
+- 测试：`cargo test -p minagent-core --lib tools::web`；真网冒烟为被忽略测试，
+  `cargo test -p minagent-core --lib tools::web -- --ignored`。
+
 ### 对话渲染（Markdown / 公式 / 媒体）
 
 - 渲染入口是 `src/components/Markdown.tsx`：`react-markdown` + `remark-gfm` +
   `remark-math`/`rehype-katex`（KaTeX 字体随包构建），用户消息额外加 `remark-breaks`。
 - 只解析「媒体」这一小部分 HTML（`src/components/markdown/rehypeMedia.ts`）：整段就是一个
   `<img>`/`<video>`/`<audio>` 时才转成元素，其余 raw HTML 保持按文本展示；不要为此引入
-  raw HTML 渲染或去掉 CSP 限制。
+  raw HTML 渲染或去掉 CSP 限制。注意 mdast 的 raw `<img>` 不会变成 `img` 元素，必须在
+  `rehypeMedia` 的 raw 分支单独转换（`mediaFromRawHtml` 同时处理 img）；`<img>` 可以内联在
+  段落文字中，`<div>`/`<figure>` 包裹或代码块里的标签仍按文本展示。
+- `agent/prompt.rs` 有「媒体展示」规则，教模型优先用 `![说明](路径或 URL)`、媒体标签单独成行、
+  本地文件需存在且扩展名受支持、远程资源优先 https；改渲染格式时同步改这条提示。模型本身
+  不能看到图片内容（无多模态输入）。
 - 本机媒体路径必须走 Rust：`minagent_core::media::resolve_media_path` 负责 `~`、相对工作区、
   `file://`、百分号解码和扩展名白名单。
 - 桌面端（Linux/Windows）由 `minagent_core::media_server::MediaServer` 用
@@ -279,6 +315,8 @@ CI=true pnpm tauri android build --debug --apk
 - 插件/MCP 管理器仍在 `src-tauri` 适配层（Rust 但与 Tauri 耦合）；若要可复用核心，
   可抽独立 runtime crate（`RuntimeEvent` + `RuntimeHost`）。
 - Android 应用内插件安装器未实现；通过 adb/开发脚本或构建期预置。
+- 联网搜索默认走必应中国网页结构（非官方 API，可能受风控/改版影响）；`web_fetch` 不做 DNS
+  解析级 SSRF 校验、不渲染 JS、不支持 PDF；搜索与网页内容存在间接提示注入风险。
 - 前端无单元测试；插件 `ui.js` 无隔离。
 
 保持本文件与架构同步；新增 crate/命令/协议或改变约束时请更新它。

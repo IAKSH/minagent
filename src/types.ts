@@ -24,6 +24,8 @@ export interface Message {
   tool_call_id?: string | null;
   attachments?: Attachment[];
   is_error?: boolean;
+  interrupted?: boolean;
+  hidden?: boolean;
   created_at: string;
 }
 
@@ -115,6 +117,17 @@ export interface UiConfig {
   thinking_tags: boolean;
 }
 
+export type WebSearchProvider = "bing" | "searxng";
+
+export interface WebConfig {
+  enabled: boolean;
+  provider: WebSearchProvider;
+  searxng_url: string;
+  max_results: number;
+  timeout_secs: number;
+  fetch_max_chars: number;
+}
+
 export interface Config {
   version: number;
   provider: ProviderConfig;
@@ -123,6 +136,7 @@ export interface Config {
   ui: UiConfig;
   skills_disabled: string[];
   plugins_disabled: string[];
+  web: WebConfig;
   workspace: string | null;
 }
 

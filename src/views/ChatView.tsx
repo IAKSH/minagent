@@ -59,7 +59,10 @@ export default function ChatView({
   }, [messages]);
 
   const visibleMessages = useMemo(
-    () => messages.filter((message) => message.role !== "tool"),
+    () =>
+      messages.filter(
+        (message) => message.role !== "tool" && !message.hidden,
+      ),
     [messages],
   );
 

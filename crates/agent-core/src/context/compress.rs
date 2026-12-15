@@ -15,11 +15,15 @@ pub fn pick_cut(messages: &[Message], keep_recent: usize) -> Option<usize> {
     }
     let minimum_removed = 1;
     let mut cut = length.saturating_sub(keep_recent).max(minimum_removed);
-    while cut < length && messages[cut].role != Role::User {
+    // hidden 的 user 消息是绑定在紧邻 assistant 上的续写提示，不能作为切割边界。
+    while cut < length && (messages[cut].role != Role::User || messages[cut].hidden) {
         cut += 1;
     }
     if cut >= length {
         cut = length.saturating_sub(keep_recent).max(minimum_removed);
+        while cut < length && messages[cut].hidden {
+            cut += 1;
+        }
     }
     while cut > 1
         && messages[cut - 1].role == Role::Assistant
@@ -145,4 +149,3 @@ mod tests {
         assert!(pick_cut(&[], 4).is_none());
     }
 }
-

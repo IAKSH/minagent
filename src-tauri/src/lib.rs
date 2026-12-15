@@ -61,6 +61,7 @@ pub fn run() {
             commands::get_config,
             commands::save_config,
             commands::list_models,
+            commands::test_web_search,
             commands::app_info,
             commands::resolve_media_path,
             commands::list_sessions,

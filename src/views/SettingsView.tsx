@@ -6,7 +6,7 @@ import { api, errorMessage } from "../lib/ipc";
 import type { AgentController } from "../lib/useAgent";
 import type { PluginsController } from "../lib/usePlugins";
 import type { Theme } from "../lib/useTheme";
-import type { Config, View } from "../types";
+import type { Config, View, WebSearchProvider } from "../types";
 
 function clone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
@@ -34,6 +34,10 @@ export default function SettingsView({
   const [models, setModels] = useState<string[]>([]);
   const [fetchingModels, setFetchingModels] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [webTestQuery, setWebTestQuery] = useState("");
+  const [webTestResult, setWebTestResult] = useState("");
+  const [webTestError, setWebTestError] = useState<string | null>(null);
+  const [testingWeb, setTestingWeb] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -98,6 +102,20 @@ export default function SettingsView({
     }
   };
 
+  const testWebSearch = async () => {
+    if (!draft) return;
+    setTestingWeb(true);
+    setWebTestError(null);
+    try {
+      setWebTestResult(await api.testWebSearch(draft.web, webTestQuery));
+    } catch (err) {
+      setWebTestResult("");
+      setWebTestError(errorMessage(err));
+    } finally {
+      setTestingWeb(false);
+    }
+  };
+
   const info = agent.appInfo;
 
   return (
@@ -113,7 +131,7 @@ export default function SettingsView({
         </button>
         <div className="view-title">
           <strong>设置</strong>
-          <small>Provider、上下文、Agent 与工作区</small>
+          <small>Provider、上下文、Agent、联网与工作区</small>
         </div>
         <div className="view-actions">
           <button
@@ -479,6 +497,126 @@ export default function SettingsView({
               />
               <span>解析 &lt;thinking&gt; 标签</span>
             </label>
+          </section>
+
+          <section className="settings-section">
+            <h3>联网搜索（web_search / web_fetch）</h3>
+            <label className="checkbox-line">
+              <input
+                type="checkbox"
+                checked={draft.web.enabled}
+                onChange={(event) =>
+                  patch((next) => {
+                    next.web.enabled = event.target.checked;
+                  })
+                }
+              />
+              <span>启用联网工具（关闭后模型看不到这两个工具）</span>
+            </label>
+            <div className="form-row">
+              <label className="form-field">
+                <span>搜索来源</span>
+                <select
+                  value={draft.web.provider}
+                  onChange={(event) =>
+                    patch((next) => {
+                      next.web.provider = event.target.value as WebSearchProvider;
+                    })
+                  }
+                >
+                  <option value="bing">Bing 中国网页（免费，无需 Key）</option>
+                  <option value="searxng">自建 SearXNG（JSON API）</option>
+                </select>
+              </label>
+              <label className="form-field">
+                <span>每次最多结果数</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={10}
+                  value={draft.web.max_results}
+                  onChange={(event) =>
+                    patch((next) => {
+                      next.web.max_results = Number(event.target.value);
+                    })
+                  }
+                />
+              </label>
+              <label className="form-field">
+                <span>超时（秒）</span>
+                <input
+                  type="number"
+                  min={5}
+                  max={120}
+                  value={draft.web.timeout_secs}
+                  onChange={(event) =>
+                    patch((next) => {
+                      next.web.timeout_secs = Number(event.target.value);
+                    })
+                  }
+                />
+              </label>
+            </div>
+            {draft.web.provider === "searxng" ? (
+              <label className="form-field">
+                <span>SearXNG 地址</span>
+                <input
+                  value={draft.web.searxng_url}
+                  placeholder="http://127.0.0.1:8888"
+                  onChange={(event) =>
+                    patch((next) => {
+                      next.web.searxng_url = event.target.value;
+                    })
+                  }
+                />
+              </label>
+            ) : null}
+            <label className="form-field">
+              <span>网页正文上限（字符）</span>
+              <input
+                type="number"
+                min={1000}
+                max={200000}
+                step={1000}
+                value={draft.web.fetch_max_chars}
+                onChange={(event) =>
+                  patch((next) => {
+                    next.web.fetch_max_chars = Number(event.target.value);
+                  })
+                }
+              />
+            </label>
+            <div className="form-row">
+              <label className="form-field grow">
+                <span>测试搜索</span>
+                <input
+                  value={webTestQuery}
+                  placeholder="输入关键词，用当前草稿配置试搜一次"
+                  onChange={(event) => setWebTestQuery(event.target.value)}
+                />
+              </label>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  testWebSearch().catch(() => undefined);
+                }}
+                disabled={testingWeb || !webTestQuery.trim()}
+              >
+                {testingWeb ? "搜索中…" : "测试"}
+              </button>
+            </div>
+            {webTestError ? <div className="inline-error">{webTestError}</div> : null}
+            {webTestResult ? (
+              <label className="form-field">
+                <span>测试结果</span>
+                <textarea readOnly rows={6} value={webTestResult} />
+              </label>
+            ) : null}
+            <div className="hint">
+              Bing 中国走网页检索而非官方 API，可能受地区、反爬或页面改版影响；SearXNG
+              需在 settings.yml 的 search.formats 中启用 json。搜索与抓取的网页内容会作为不可信数据交给模型，回答需附来源。
+            </div>
           </section>
 
           <section className="settings-section">

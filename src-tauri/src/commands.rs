@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use minagent_core::agent::{Agent, TurnInput, TurnSink};
 use minagent_core::attachment::{Attachment, MAX_ATTACHMENTS_PER_MESSAGE, MAX_ATTACHMENT_BYTES};
-use minagent_core::config::{validate_mcp_server, Config, McpServerConfig};
+use minagent_core::config::{validate_mcp_server, Config, McpServerConfig, WebConfig};
 use minagent_core::llm::openai::OpenAiClient;
 use minagent_core::session::{Session, SessionView};
 use minagent_core::skills::{SkillInfo, SkillStore};
@@ -293,6 +293,7 @@ pub fn get_config(state: State<'_, AppState>) -> Config {
 #[tauri::command]
 pub fn save_config(state: State<'_, AppState>, mut config: Config) -> ApiResult<Config> {
     config.normalize();
+    config.validate_web().map_err(ApiError::from)?;
     config.save(&state.paths.config_file)?;
     if let Ok(mut current) = state.config.write() {
         *current = config.clone();
@@ -306,6 +307,20 @@ pub async fn list_models(state: State<'_, AppState>) -> ApiResult<Vec<String>> {
     config.validate_for_request()?;
     let client = OpenAiClient::new(&config.provider)?.with_api_key(config.api_key());
     client.list_models().await.map_err(ApiError::from)
+}
+
+#[tauri::command]
+pub async fn test_web_search(mut config: WebConfig, query: String) -> ApiResult<String> {
+    config.normalize();
+    config.validate().map_err(ApiError::from)?;
+    let query = query.trim().to_string();
+    if query.is_empty() {
+        return Err(ApiError::new("bad_request", "请输入搜索词"));
+    }
+    let count = config.max_results;
+    minagent_core::tools::web::execute_search(&config, &query, count)
+        .await
+        .map_err(|error| ApiError::new("web_search", error))
 }
 
 #[tauri::command]

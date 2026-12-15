@@ -81,7 +81,7 @@ function MediaFallback({
     reason === "browser"
       ? "只有 Tauri 桌面/移动端可以显示本地文件"
       : reason === "missing"
-        ? "文件不存在或不是支持的图片/视频格式"
+        ? "文件不存在或不是支持的图片/视频/音频格式"
         : reason === "protocol"
           ? "不支持该链接协议"
           : undefined;
