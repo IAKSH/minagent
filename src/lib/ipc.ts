@@ -10,7 +10,9 @@ import type {
   PluginUiState,
   McpServerConfig,
   McpServerInfo,
+  ProotStatus,
   RunStatus,
+  SessionEnvironment,
   SessionSummary,
   SessionView,
   SkillInfo,
@@ -32,7 +34,24 @@ export const api = {
 
   listSessions: () => invoke<SessionSummary[]>("list_sessions"),
   getSession: (sessionId: string) => invoke<SessionView>("get_session", { sessionId }),
-  newSession: () => invoke<SessionView>("new_session"),
+  newSession: (
+    workspace?: string | null,
+    environment?: SessionEnvironment | null,
+  ) =>
+    invoke<SessionView>("new_session", {
+      workspace: workspace ?? null,
+      environment: environment ?? null,
+    }),
+  updateSessionSetup: (
+    sessionId: string,
+    workspace: string,
+    environment: SessionEnvironment,
+  ) =>
+    invoke<SessionView>("update_session_setup", {
+      sessionId,
+      workspace,
+      environment,
+    }),
   renameSession: (sessionId: string, title: string) =>
     invoke<void>("rename_session", { sessionId, title }),
   deleteSession: (sessionId: string) => invoke<void>("delete_session", { sessionId }),
@@ -70,6 +89,14 @@ export const api = {
   setMcpEnabled: (serverId: string, enabled: boolean) =>
     invoke<McpServerInfo[]>("set_mcp_enabled", { serverId, enabled }),
   refreshMcpServers: () => invoke<McpServerInfo[]>("refresh_mcp_servers"),
+
+  setAndroidNativeLibDir: (path: string) =>
+    invoke<void>("set_android_native_lib_dir", { path }),
+  prootStatus: () => invoke<ProotStatus>("proot_status"),
+  installProotEnvironment: (id: string) =>
+    invoke<ProotStatus>("install_proot_environment", { id }),
+  removeProotEnvironment: (id: string) =>
+    invoke<ProotStatus>("remove_proot_environment", { id }),
 };
 
 export async function listenAgentEvents(

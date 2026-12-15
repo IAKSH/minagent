@@ -16,6 +16,7 @@ use crate::config::Config;
 use crate::context::{self, compress, estimate};
 use crate::error::{Error, Result};
 use crate::llm::{ChatRequest, LlmClient, StreamEvent};
+use crate::runtime::SessionRuntime;
 use crate::session::{CompactionRecord, Message, Session, SessionView, ToolCall};
 use crate::skills::Skill;
 use crate::thinking::ThinkingSplitter;
@@ -27,12 +28,26 @@ const CONTINUATION_PROMPT: &str = "[系统提示] 上一条 assistant 回复在�
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AgentEvent {
-    RunStarted { session_id: Uuid },
-    UserMessage { message: Message },
-    AssistantDelta { text: String },
-    ReasoningDelta { text: String },
-    AssistantMessage { message: Message },
-    ToolStarted { id: String, name: String, args: Value },
+    RunStarted {
+        session_id: Uuid,
+    },
+    UserMessage {
+        message: Message,
+    },
+    AssistantDelta {
+        text: String,
+    },
+    ReasoningDelta {
+        text: String,
+    },
+    AssistantMessage {
+        message: Message,
+    },
+    ToolStarted {
+        id: String,
+        name: String,
+        args: Value,
+    },
     ToolFinished {
         id: String,
         name: String,
@@ -40,11 +55,27 @@ pub enum AgentEvent {
         output: String,
         duration_ms: u64,
     },
-    ContextCompacted { removed_messages: usize, summary_chars: usize },
-    Usage { prompt_tokens: u32, completion_tokens: u32, total_tokens: u32 },
-    Notice { level: String, message: String },
-    TurnFinished { session: SessionView },
-    RunFinished { ok: bool, canceled: bool, error: Option<String> },
+    ContextCompacted {
+        removed_messages: usize,
+        summary_chars: usize,
+    },
+    Usage {
+        prompt_tokens: u32,
+        completion_tokens: u32,
+        total_tokens: u32,
+    },
+    Notice {
+        level: String,
+        message: String,
+    },
+    TurnFinished {
+        session: SessionView,
+    },
+    RunFinished {
+        ok: bool,
+        canceled: bool,
+        error: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -118,6 +149,7 @@ pub struct Agent {
     pub llm: Arc<dyn LlmClient>,
     pub tools: ToolRegistry,
     pub skills: Vec<Skill>,
+    pub runtime: Option<Arc<dyn SessionRuntime>>,
 }
 
 #[derive(Default)]
@@ -139,7 +171,13 @@ impl Agent {
             llm,
             tools,
             skills,
+            runtime: None,
         }
+    }
+
+    pub fn with_runtime(mut self, runtime: Arc<dyn SessionRuntime>) -> Self {
+        self.runtime = Some(runtime);
+        self
     }
 
     pub fn system_prompt(&self, session: &Session) -> String {
@@ -150,7 +188,12 @@ impl Agent {
             .map(|skill| format!("- {}: {}", skill.name, skill.description))
             .collect::<Vec<_>>()
             .join("\n");
-        prompt::build_system_prompt(&self.config, &session.workspace, &catalog)
+        prompt::build_system_prompt(
+            &self.config,
+            &session.workspace,
+            &session.environment,
+            &catalog,
+        )
     }
 
     pub fn session_view(&self, session: &Session) -> SessionView {
@@ -159,13 +202,27 @@ impl Agent {
         session.view(context)
     }
 
-    fn tool_ctx(&self, workspace: &str, cancel: &CancellationToken) -> ToolCtx {
+    fn tool_ctx(&self, session: &Session, cancel: &CancellationToken) -> ToolCtx {
+        let workspace = std::path::PathBuf::from(&session.workspace);
+        let (shell_launcher, shell_error) = match &self.runtime {
+            Some(runtime) => match runtime.shell_launcher(&session.environment, &workspace) {
+                Ok(launcher) => (launcher, None),
+                Err(error) => (None, Some(error)),
+            },
+            None if !session.environment.is_native() => (
+                None,
+                Some("当前运行环境不支持会话所选的 PRoot 环境".to_string()),
+            ),
+            None => (None, None),
+        };
         ToolCtx {
-            workspace: std::path::PathBuf::from(workspace),
+            workspace,
             cancel: cancel.clone(),
             shell_timeout_secs: self.config.agent.shell_timeout_secs,
             max_output_chars: self.config.agent.max_tool_output_chars,
             skills: self.skills.clone(),
+            shell_launcher,
+            shell_error,
         }
     }
 
@@ -207,10 +264,7 @@ impl Agent {
             }
             outcome.iterations = iteration + 1;
 
-            if let Err(error) = self
-                .compact_if_needed(session, false, sink, &cancel)
-                .await
-            {
+            if let Err(error) = self.compact_if_needed(session, false, sink, &cancel).await {
                 if matches!(error, Error::Canceled) {
                     outcome.canceled = true;
                     break;
@@ -310,9 +364,7 @@ impl Agent {
             let (visible_tail, reasoning_tail) = splitter.finish();
             if !visible_tail.is_empty() {
                 text.push_str(&visible_tail);
-                sink.emit(AgentEvent::AssistantDelta {
-                    text: visible_tail,
-                });
+                sink.emit(AgentEvent::AssistantDelta { text: visible_tail });
             }
             if !reasoning_tail.is_empty() {
                 reasoning.push_str(&reasoning_tail);
@@ -371,9 +423,7 @@ impl Agent {
 
             let assistant = session.append_assistant(text, non_empty(reasoning), calls.clone());
             sink.persist(session);
-            sink.emit(AgentEvent::AssistantMessage {
-                message: assistant,
-            });
+            sink.emit(AgentEvent::AssistantMessage { message: assistant });
 
             if calls.is_empty() {
                 completed = true;
@@ -394,7 +444,7 @@ impl Agent {
                 });
                 let started = Instant::now();
                 session.stats.tool_calls += 1;
-                let ctx = self.tool_ctx(&session.workspace, &cancel);
+                let ctx = self.tool_ctx(session, &cancel);
                 let output = self.tools.call(&call.name, args, &ctx).await;
                 let duration_ms = started.elapsed().as_millis() as u64;
                 session.append_tool(&call.id, output.content.clone(), output.is_error);
@@ -412,7 +462,10 @@ impl Agent {
         if !completed && !outcome.canceled {
             sink.emit(AgentEvent::Notice {
                 level: "warn".to_string(),
-                message: format!("达到最大工具调用轮数（{}）", self.config.agent.max_iterations),
+                message: format!(
+                    "达到最大工具调用轮数（{}）",
+                    self.config.agent.max_iterations
+                ),
             });
         }
 
@@ -458,10 +511,9 @@ impl Agent {
             if !must_compact {
                 break;
             }
-            let Some(cut) = compress::pick_cut(
-                &session.messages,
-                self.config.context.keep_recent_messages,
-            ) else {
+            let Some(cut) =
+                compress::pick_cut(&session.messages, self.config.context.keep_recent_messages)
+            else {
                 if !compacted {
                     sink.emit(AgentEvent::Notice {
                         level: "info".to_string(),
@@ -584,10 +636,11 @@ mod tests {
                 }
             };
             match step {
-                Some(MockStep::Events(events)) => Box::pin(stream::iter(events.into_iter().map(Ok))),
+                Some(MockStep::Events(events)) => {
+                    Box::pin(stream::iter(events.into_iter().map(Ok)))
+                }
                 Some(MockStep::EventsThenError(events)) => {
-                    let mut items: Vec<Result<StreamEvent>> =
-                        events.into_iter().map(Ok).collect();
+                    let mut items: Vec<Result<StreamEvent>> = events.into_iter().map(Ok).collect();
                     items.push(Err(Error::Api {
                         status: 500,
                         message: "mock failure".to_string(),
@@ -640,7 +693,12 @@ mod tests {
     }
 
     fn agent_with(llm: MockLlm, tools: Vec<Arc<dyn Tool>>) -> Agent {
-        Agent::new(config(), Arc::new(llm), ToolRegistry::new(tools), Vec::new())
+        Agent::new(
+            config(),
+            Arc::new(llm),
+            ToolRegistry::new(tools),
+            Vec::new(),
+        )
     }
 
     fn sink() -> (TurnSink, Arc<Mutex<Vec<AgentEvent>>>) {
@@ -909,7 +967,9 @@ mod tests {
 
     #[tokio::test]
     async fn cancellation_keeps_user_message() {
-        let llm = MockLlm::new(vec![MockStep::Events(vec![StreamEvent::Text("never".to_string())])]);
+        let llm = MockLlm::new(vec![MockStep::Events(vec![StreamEvent::Text(
+            "never".to_string(),
+        )])]);
         let mut agent = agent_with(llm, Vec::new());
         let mut session = Session::new(workspace());
         let (mut sink, _) = sink();

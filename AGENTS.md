@@ -18,6 +18,7 @@
 - 附件上传：输入框选文件/粘贴文件，保存到工作区 `.minagent/uploads/<会话 ID>/`，消息记录附件元数据并把路径告诉模型
 - 原生插件：`.so`/`.dll`，C ABI v1 + JSON，插件可起线程/子进程，可扩展声明式 UI 或 `ui.js`
 - MCP 客户端：stdio 与 Streamable HTTP，工具自动并入 Agent 工具表
+- 会话级工作区选择（所有平台）与可选 Android PRoot 运行环境（仅 `run_command`；不是沙盒）
 
 ## 硬性架构约束
 
@@ -28,6 +29,7 @@
    前端只调用/渲染。
 3. **无沙盒是已知设计**：shell、文件、原生插件、MCP stdio 均以当前用户权限运行。
    不要把不可信输入/不可信插件接入，除非同时引入隔离方案。
+   Android 的 PRoot 环境只是 Linux 用户态兼容层，不是隔离方案。
 4. 不使用 `unsafe` 除非有明确必要；FFI 边界只允许 C ABI + UTF-8 JSON。
 
 ## 仓库组成
@@ -40,6 +42,7 @@ crates/
   plugin-sdk/     写 Rust 原生插件用的 SDK（export! 宏、Host 回调、缓冲协议）
   plugin-host/    宿主侧动态库加载、manifest、UI 回调解析、ABI 测试
   mcp/            MCP 客户端：stdio / Streamable HTTP、握手、tools/list、tools/call
+  proot-runtime/  Android PRoot：rootfs 下载/校验/解压、环境目录、会话级 shell 启动器
 src-tauri/
   src/commands.rs        Tauri 命令（会话/配置/Skills/插件/MCP）
   src/plugin_manager.rs  插件生命周期、工具/UI 状态、崩溃哨兵、工具名分配
@@ -48,11 +51,12 @@ src-tauri/
 src/
   lib/ipc.ts      invoke/listen 封装
   lib/useAgent.ts 流式事件与会话 UI 状态
-  lib/usePlugins.ts / useMcp.ts
+  lib/usePlugins.ts / useMcp.ts / useProot.ts（Android PRoot 环境）
+  components/SessionSetup.tsx  空会话的工作区/运行环境选择
   views/ components/  聊天、统计、设置、Skills、插件页、MCP 页
 examples/plugins/native-hello/  原生插件示例（Rust cdylib + plugin.json + index.js）
 packaging/linux/                Linux 测试包说明与 run.sh
-scripts/                        构建、插件交叉编译、Tauri 无系统依赖检查、Linux 打包
+scripts/                        构建、插件交叉编译、PRoot 原生库准备、Tauri 无系统依赖检查、Linux 打包
 ```
 
 数据流：
@@ -72,9 +76,11 @@ React --invoke--> Tauri commands --> agent-core / plugin-host / mcp
 Windows `%APPDATA%\dev.minagent.app\`，Android 应用私有目录）。
 
 主要字段：`provider`（base_url/api_key/model/...）、`context`、`agent`、`ui`、
-`skills_disabled`、`plugins_disabled`、`mcp_servers`、`web`、`workspace`。
+`skills_disabled`、`plugins_disabled`、`mcp_servers`、`web`、`workspace`（默认工作区）。
 
-会话：`<app_data_dir>/sessions/<uuid>.json`；工作区默认 `<app_data_dir>/workspace/`。
+会话：`<app_data_dir>/sessions/<uuid>.json`，含 `workspace`（创建时快照）与
+`environment`（`native` 或 `proot` rootfs id，旧会话缺省 `native`）；工作区默认
+`<app_data_dir>/workspace/`。PRoot rootfs 在 `<app_data_dir>/proot/<id>/rootfs`。
 Skills：`<app_config_dir>/skills/<name>/SKILL.md`；插件：`<app_config_dir>/plugins/<id>/`。
 
 API Key 以明文保存在本机配置中；不要提交配置、测试 key 或任何用户数据。
@@ -95,7 +101,8 @@ pnpm tauri dev                        # 需要 GTK/WebKit 开发包与显示服�
 ```bash
 export CARGO_HOME="$PWD/.cargo-home"
 cargo test -p minagent-core -p minagent-mcp \
-  -p minagent-plugin-abi -p minagent-plugin-sdk -p minagent-plugin-host
+  -p minagent-plugin-abi -p minagent-plugin-sdk -p minagent-plugin-host \
+  -p minagent-proot
 ```
 
 插件真实加载测试（先构建示例插件）：
@@ -136,6 +143,7 @@ bash scripts/android-build.sh
 . scripts/android-env.sh
 export CI=true CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_DEV_STRIP=debuginfo
 bash scripts/patch-android.sh
+bash scripts/prepare-proot-android.sh
 CI=true pnpm tauri android build --debug --apk
 ```
 
@@ -164,6 +172,13 @@ CI=true pnpm tauri android build --debug --apk
   开始时启动前台服务并持有 `PARTIAL_WAKE_LOCK`（2 小时超时），回合结束后停止；通知为低优先级。
   不要删除这套桥，否则切后台/锁屏时 SSE 连接会再次被系统挂起。改桥方法名时同步
   `src/lib/nativeChrome.ts`、`src/lib/useAgent.ts` 与 `scripts/patch-android.sh`。
+- **Android PRoot 打包**：targetSdk 29+ 禁止 `execve()` 应用私有目录的文件，PRoot 必须作为
+  APK 原生库打包并且真正解压到 `nativeLibraryDir`。`scripts/prepare-proot-android.sh` 下载固定
+  SHA 的 Termux PRoot/libtalloc/libandroid-shmem，把 `libproot.so` 的 RUNPATH 改成 `$ORIGIN`、
+  依赖改为可打包的 `libtalloc.so`，并复制到 `jniLibs/arm64-v8a`。`scripts/patch-android.sh`
+  给生成的 Gradle 加 `useLegacyPackaging = true`，同时让 Kotlin 桥返回 `nativeLibraryDir`；
+  前端启动时通过 `set_android_native_lib_dir` 交给 Rust。不要把 PRoot 放进 `files/`，也不要把
+  `useLegacyPackaging` 改回 false；删掉 `src-tauri/gen` 后必须重跑这两个脚本。
 - **Cargo 缓存**：`$HOME` 只读时必须 `CARGO_HOME=$PWD/.cargo-home`，否则 crates 缓存写入失败。
 
 ## 功能实现要点（改代码前先看）
@@ -182,6 +197,29 @@ CI=true pnpm tauri android build --debug --apk
   `hidden` 的续写提示 user 消息（仅发给模型、ChatView 不渲染），避免重跑整轮。
 - 任何新用户消息进入 `run_turn` 前也会调用 `drop_incomplete_tail`，防止进程在工具执行
   中途被杀后把缺少 tool 结果的历史发给模型。
+
+### 工作区与 PRoot 环境
+
+- `Session.workspace` 是宿主机目录，`Session.environment` 默认 `native`，可为 Android PRoot
+  rootfs id。所有平台都能在空会话里改工作区；只有 Android arm64 且运行时/rootfs 可用时才能选
+  PRoot。`update_session_setup` 只允许 `messages.is_empty()` 的会话，发送首条消息后锁定。
+- 省略工作区时使用 `workspace_for(config, paths)`（即设置页默认值；未设置才回退到
+  `<app_data_dir>/workspace`），不要直接硬编码回退目录。显式工作区走绝对路径校验，Android 额外
+  限制在 `app_data_dir` 内（用 canonicalize 防 `..`/符号链接逃逸）并拒绝 `..`。显式路径不存在会
+  创建目录。设置页保存默认值时也走同一校验。
+- `agent-core::runtime::{SessionRuntime, ShellLauncher, ShellCommand}` 是运行环境抽象：
+  `Agent::tool_ctx` 按 `session.environment` 解析并注入 `ToolCtx.shell_launcher`；解析失败时写入
+  `ToolCtx.shell_error`，让 `run_command` 报错而**不能静默回退到宿主 shell**。只有 `RunCommandTool`
+  消费这些字段；文件/附件/媒体/插件/MCP 不变。
+- PRoot 启动器在 `crates/proot-runtime`：rootfs 在 `<app_data_dir>/proot/<id>/rootfs`；`--bind`
+  工作区到相同绝对路径，`cwd` 必须位于工作区内；宿主环境被清空后重建 Linux 环境变量。只支持
+  Android arm64；rootfs 安装从 GitHub 下载固定 SHA 的 Debian/Alpine 归档，跳过设备节点条目，
+  写入 `.installed` 标记。会话引用环境时禁止删除。
+- 启动器/环境可用性由 `src-tauri/src/commands.rs` 的 `proot_status`、`install_proot_environment`、
+  `remove_proot_environment`、`set_android_native_lib_dir` 暴露；`useProot` 在 App 层共享状态，
+  `SessionSetup` 和设置页共用。原生库目录来自 `MinAgentNative.nativeLibDir()`，不是环境变量。
+- PRoot 不提供隔离；系统提示会说明 Linux `/etc`、`/usr`、`~` 与宿主文件工具不同、工作区路径相同、
+  `cwd` 限制以及不是沙盒。MCP 仍是全局连接且不进入 PRoot；原生插件仍是 Android bionic 库。
 
 ### 插件（原生）
 
@@ -288,7 +326,8 @@ CI=true pnpm tauri android build --debug --apk
 
 ## 测试与验收
 
-- Rust：core / MCP / 插件 crate 单测 + MCP stdio/HTTP 端到端 + 示例插件真实 dlopen。
+- Rust：core / MCP / 插件 / proot crate 单测 + MCP stdio/HTTP 端到端 + 示例插件真实 dlopen；
+  proot 另有被忽略的真实下载/解压测试（`cargo test -p minagent-proot -- --ignored`）。
 - 前端：`pnpm build`（类型检查 + 构建）。
 - Tauri 层：有系统依赖时 `pnpm tauri dev`；无依赖时 `scripts/check-tauri-nodeps.sh` 仅编译检查。
 - Linux GUI：可在 Xvfb 下启动并截图验证布局；真实桌面/GPU 仍需人工验收。
@@ -315,6 +354,8 @@ CI=true pnpm tauri android build --debug --apk
 - 插件/MCP 管理器仍在 `src-tauri` 适配层（Rust 但与 Tauri 耦合）；若要可复用核心，
   可抽独立 runtime crate（`RuntimeEvent` + `RuntimeHost`）。
 - Android 应用内插件安装器未实现；通过 adb/开发脚本或构建期预置。
+- Android PRoot 仅支持 arm64，仅 `run_command` 进入；MCP/插件/文件工具不跟随。rootfs 安装无进度/
+  取消，依赖 GitHub 下载；真机上的 SELinux/seccomp、16 KB 页和 OEM 兼容性尚未验收，PRoot 不是沙盒。
 - 联网搜索默认走必应中国网页结构（非官方 API，可能受风控/改版影响）；`web_fetch` 不做 DNS
   解析级 SSRF 校验、不渲染 JS、不支持 PDF；搜索与网页内容存在间接提示注入风险。
 - 前端无单元测试；插件 `ui.js` 无隔离。

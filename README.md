@@ -6,7 +6,9 @@
 
 - **OpenAI 兼容 API**：Chat Completions + SSE 流式输出，支持 `base_url`、`extra_body`、`reasoning_effort`。
 - **Agent 循环**：多轮工具调用、可取消、可重试、逐 checkpoint 落盘；重试保留已完成的工具结果，网络中断留下的部分回复会续写而不是重跑整轮。
-- **工具**：`run_command`（Linux/Android `sh -c`，Windows `cmd /C`）、`read_file`、`write_file`、`list_dir`、`load_skill`、`web_search`、`web_fetch`。
+- **工具**：`run_command`（Linux/Android `sh -c`，Windows `cmd /C`；Android PRoot 会话在 Linux 用户态 `/bin/sh` 中执行）、`read_file`、`write_file`、`list_dir`、`load_skill`、`web_search`、`web_fetch`。
+- **会话工作区**：所有平台新建会话时可指定工作区（桌面端支持目录选择器，路径不存在会创建）；默认沿用设置页的默认工作区。发送首条消息后工作区固定，旧会话保留自己的路径。
+- **Android Linux 环境（可选 PRoot）**：仅 Android arm64。在设置页安装 Debian 13 或 Alpine 3.22 rootfs 后，可为某个会话选择 PRoot 环境；`run_command` 进入 Linux 用户态，工作区以相同绝对路径挂载，文件/附件/媒体仍走宿主路径。PRoot 只提供兼容层，不是沙盒；第一版 MCP、插件和文件工具不进入 PRoot。需联网下载 rootfs，详见 [docs/android-proot.md](docs/android-proot.md)。
 - **联网搜索（可选，默认关闭）**：`web_search` 通过必应中国网页检索（免 Key）或自建 SearXNG（JSON API）返回标题/URL/摘要；`web_fetch` 抓取公开网页并提取正文。在设置页「联网搜索」中启用并测试；不执行 JavaScript、不支持 PDF 等二进制内容，会拒绝本机/内网地址。
 - **上下文管理**：token 估算与精确 usage 双轨统计、阈值自动压缩、手动压缩、压缩记录。
 - **思维链**：解析 `reasoning_content` / `reasoning` 与 `<thinking>` 标签，流式展示、可折叠、不回传。
@@ -16,6 +18,14 @@
 - **多平台 UI**：响应式聊天界面、Claude Code 风格的日间/夜间双主题（设置页一键切换）、移动端抽屉布局；Android 上适配状态栏/导航栏/刘海安全区与输入法、硬件返回键（关抽屉/灯箱/回聊天页）、触控友好的按钮与输入框；模型回合运行期间用前台服务 + WakeLock 保持连接，切后台或锁屏后可继续。
 - **对话渲染**：Markdown/GFM + KaTeX 数学公式；图片、视频、音频内联展示（远程 URL 或本机路径），图片可点击放大；用户与 AI 消息底部提供一键复制按钮（复制原始文本/Markdown）。
 - **附件上传**：输入框可添加文件（最多 8 个、单个 ≤ 20 MB），图片/视频/音频在消息中直接预览，其它文件显示文件条；文件保存在工作区 `.minagent/uploads/<会话 ID>/`，发送给模型的消息末尾会列出附件名称、类型、大小与本机路径，Agent 可用 `read_file` 等工具读取。
+
+### 工作区与 PRoot 环境
+
+- 新建会话后，空会话的「会话设置」卡片可以选择工作区；桌面端有「选择目录」。设置页「工作区」修改的是默认工作区，只影响之后新建的会话。
+- Android 的「会话设置」还会显示运行环境：`Android 原生` 或已安装的 `PRoot · Debian/Alpine`。选择环境会立即生效，发送第一条消息后工作区与环境不可再改。
+- PRoot 只接管 `run_command`。系统提示会告诉模型：工作区在 Linux 中使用相同绝对路径；Linux 的 `/etc`、`/usr`、`~`（`/root`）等目录只在命令内可见，文件工具不映射它们；`cwd` 参数必须在工作区内。
+- 设置页「Linux 环境（PRoot）」负责下载、安装和删除 rootfs。安装需要联网并校验 SHA-256；删除前若有会话引用会被拒绝。MCP stdio、原生插件和文件工具不会因为选了 PRoot 而改变运行位置。
+- PRoot 的工作区/环境不是安全边界，shell 仍以应用 UID 运行且没有沙盒；不要把 PRoot 当成权限隔离方案。
 
 ### 联网搜索
 
@@ -99,6 +109,8 @@ pnpm tauri dev
 
 前置：JDK 17+（Gradle 9.9.2 可运行 Java ≤26）、Android SDK Platform 37.0、Build-Tools 37.0.0、NDK `29.0.13846066`、`rustup` 与 Android targets。Tauri 2.13.1 模板使用 Gradle 9.9.2 / AGP 9.5.2 / compileSdk 37。注意 SDK 包名是 `platforms;android-37.0`，而 `compileSdk = 37` 查找 `platforms/android-37`，需要建软链接（见下）。
 
+`scripts/prepare-proot-android.sh` 还需要 `curl`、`sha256sum`、`ar`、`xz`；如果主机没有 `patchelf`，在 Linux x86_64 上会自动下载固定版本。PRoot 运行时只支持 Android arm64。
+
 ```bash
 # Android targets
 rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android
@@ -116,7 +128,9 @@ CI=true pnpm tauri android init
 bash scripts/android-build.sh
 ```
 
-产物在 `src-tauri/gen/android/app/build/outputs/apk/`。`scripts/android-build.sh` 会先调用 `scripts/patch-android.sh` 给生成工程打补丁：写入 `MainActivity.kt`、`RunForegroundService.kt` 并修改 `AndroidManifest.xml`。Tauri 默认 edge-to-edge，而 Android WebView 140 之前不提供可靠的 `env(safe-area-inset-*)`，所以由原生层按 WindowInsets 留出状态栏、导航栏、刘海和输入法空间，并用 `MinAgentNative` JS 桥同步应用内主题；同时通过 `setRunActive` 在模型回合开始时启动 `dataSync` 前台服务并持有 `PARTIAL_WAKE_LOCK`，回合结束后停止，避免切后台或锁屏时连接被挂起。**如果你手动跑 `pnpm tauri android build`，请先执行 `bash scripts/patch-android.sh`**，否则顶部会和状态栏重叠，也没有后台保活。本仓库的 `scripts/android-env.sh` 可导出本地工具链变量，`scripts/build-plugin-android.sh` 可交叉编译示例插件。
+产物在 `src-tauri/gen/android/app/build/outputs/apk/`。`scripts/android-build.sh` 会先调用 `scripts/patch-android.sh` 给生成工程打补丁：写入 `MainActivity.kt`、`RunForegroundService.kt`、修改 `AndroidManifest.xml`，并让 Gradle 使用 `useLegacyPackaging = true`；随后调用 `scripts/prepare-proot-android.sh`，下载并校验固定版本的 Termux PRoot、loader、libtalloc 和 libandroid-shmem，复制到 `jniLibs/arm64-v8a/`。PRoot 必须位于 APK 的原生库目录才能在 targetSdk 37 上被 `exec`，`PROOT_LOADER` 由 `nativeLibraryDir` 推导。Tauri 默认 edge-to-edge，而 Android WebView 140 之前不提供可靠的 `env(safe-area-inset-*)`，所以由原生层按 WindowInsets 留出状态栏、导航栏、刘海和输入法空间，并用 `MinAgentNative` JS 桥同步应用内主题；同时通过 `setRunActive` 在模型回合开始时启动 `dataSync` 前台服务并持有 `PARTIAL_WAKE_LOCK`，回合结束后停止，避免切后台或锁屏时连接被挂起。**如果你手动跑 `pnpm tauri android build`，请先执行 `bash scripts/patch-android.sh` 和 `bash scripts/prepare-proot-android.sh`**，否则顶部会和状态栏重叠、没有后台保活，也会缺少 PRoot 运行时。本仓库的 `scripts/android-env.sh` 可导出本地工具链变量，`scripts/build-plugin-android.sh` 可交叉编译示例插件。
+
+PRoot 的构建与限制详见 [docs/android-proot.md](docs/android-proot.md)。当前 APK 已在本地工具链构建，但 PRoot 在真机上的运行（`apt`、Python、编译、取消/超时等）仍需在目标 Android 设备上验收。
 
 Fedora 44 官方源只有 `java-25-openjdk-devel`、`rustup`、`android-tools`，**没有** Android SDK/NDK，需要从 Google 下载（`commandlinetools-linux-*_latest.zip` + `sdkmanager` 安装上面的版本）。
 
@@ -226,7 +240,7 @@ bash scripts/android-build.sh
 - `extra_body` 会浅合并进请求体，用于 `enable_thinking` 等厂商参数。
 - `web` 控制联网工具：`enabled` 默认关闭；`provider` 可选 `bing` 或 `searxng`（后者需填 `searxng_url`）；
   `max_results` 1–10、`timeout_secs` 5–120、`fetch_max_chars` 1000–200000。
-- 修改工作区只影响新会话。
+- 设置页的 `workspace` 是默认工作区，只影响之后新建的会话；已有会话保留创建时的工作区。新建会话后、发送首条消息前仍可在「会话设置」中单独覆盖；Android 额外可选 PRoot 运行环境。
 
 ## 上下文压缩与统计
 
@@ -271,7 +285,7 @@ MinAgent 是 MCP **客户端**，支持两种传输：
 
 说明：
 
-- stdio 服务器以当前用户权限运行、无沙盒；只配置可信命令。Android 上通常只能启动系统二进制，建议使用 HTTP 传输。
+- stdio 服务器以当前用户权限运行、无沙盒；只配置可信命令。MCP 连接仍是应用级全局的，不跟随会话工作区，也不会进入 Android PRoot 环境（PRoot 第一版只作用于 `run_command`）。Android 上通常只能启动系统二进制，建议使用 HTTP 传输。
 - 修改配置或启停会在空闲时重连；运行中的 Agent 使用启动时的工具快照。服务器工具动态变化时点“重连全部”。
 - 当前未实现 MCP 服务端模式、prompts/resources/sampling、OAuth 与旧版 HTTP+SSE 传输。
 
@@ -451,6 +465,7 @@ React UI ──invoke──▶ Tauri 命令层 ──▶ minagent-core
 
 ```
 crates/agent-core      纯 Rust：LLM 客户端、Agent、工具、上下文、技能、存储
+crates/proot-runtime   Android PRoot 运行时：rootfs 目录、下载/校验/解压、会话级 shell 启动器
 crates/plugin-abi      C ABI 结构、UI JSON 类型与校验
 crates/plugin-sdk      Rust 插件 SDK 与 export! 宏
 crates/plugin-host     动态库加载、manifest、UI 回调解析
@@ -463,7 +478,7 @@ examples/plugins       原生插件示例
 
 ```bash
 export CARGO_HOME="$PWD/.cargo-home"
-cargo test -p minagent-core -p minagent-mcp -p minagent-plugin-abi -p minagent-plugin-sdk -p minagent-plugin-host
+cargo test -p minagent-core -p minagent-mcp -p minagent-plugin-abi -p minagent-plugin-sdk -p minagent-plugin-host -p minagent-proot
 bash scripts/build-plugin-linux.sh
 MINAGENT_PLUGIN_DIR="$PWD/examples/plugins/native-hello" \
   cargo test -p minagent-plugin-host --test load_example -- --ignored
@@ -479,7 +494,7 @@ MINAGENT_TEST_API_KEY=... MINAGENT_TEST_MODEL=qwen4-35b-a3b-balanced \
 cargo run -p minagent-core --example live_smoke
 ```
 
-Android debug APK 已在本地工具链验证：`dist-artifacts/minagent-android-debug.apk`（arm64-v8a / armeabi-v7a / x86 / x86_64，含 MCP 客户端）。
+Android debug APK 已在本地工具链验证：`dist-artifacts/minagent-android-debug.apk`（arm64-v8a / armeabi-v7a / x86 / x86_64，含 MCP 客户端；arm64-v8a 额外包含 PRoot 的 `libproot.so`、loader、libtalloc 与 libandroid-shmem）。PRoot 相关 Rust 测试覆盖了启动器参数、rootfs 解压/路径限制、真实 Alpine 下载安装；仍需要在 Android 真机上做运行时验收。
 
 本仓库在无 GUI 的容器中完成：core/插件/MCP 单元与端到端测试、真实 dlopen 示例插件、前端类型检查与构建、Tauri 层 `cargo check`，产出 Android debug APK（四种 ABI）与 Linux x86_64 测试包；Linux 二进制已在 Xvfb + 软件渲染下实际启动并截图（见上）。真实桌面/GPU 环境仍建议你本机验收。
 
@@ -490,8 +505,9 @@ Android debug APK 已在本地工具链验证：`dist-artifacts/minagent-android
 - 工具按顺序执行，未并行；未实现子 agent / Responses API / 多模态输入：图片、视频只用于展示，不能作为消息上传给模型。
 - MCP 仅支持客户端（stdio + Streamable HTTP），未实现服务端、prompts/resources/sampling、OAuth。
 - Android 应用内插件安装器未实现；当前通过 adb/开发脚本或构建期预置。
+- Android PRoot 仅支持 arm64，仅 `run_command` 进入 PRoot；MCP/插件/文件工具不会跟随。rootfs 安装依赖 GitHub 下载，没有进度条/取消，真机兼容性（SELinux/seccomp、16 KB 页、OEM ptrace）尚需验证；PRoot 不是沙盒。
 - 前端无单元测试；桌面 UI 需人工验收。
 
 ## 参考
 
-设计参考：OpenAI Codex CLI 的 agent loop 与 compaction、Claude Code Skills 的 `SKILL.md` 渐进披露、OpenClaw 的插件能力模型、Goose/oi-kit 的 Rust 分层、Quill 的 Tauri Agent 形态、Tauri v2 移动端文档、Android 动态代码加载与 SELinux 执行机制说明。所有代码为原创实现，未复制第三方源码。
+设计参考：OpenAI Codex CLI 的 agent loop 与 compaction、Claude Code Skills 的 `SKILL.md` 渐进披露、OpenClaw 的插件能力模型、Goose/oi-kit 的 Rust 分层、Quill 的 Tauri Agent 形态、Tauri v2 移动端文档、Android 动态代码加载与 SELinux 执行机制说明。除 Android PRoot 运行时（Termux PRoot/libtalloc/libandroid-shmem 与 proot-distro 归档，见 [docs/android-proot.md](docs/android-proot.md)）外，应用代码为原创实现。

@@ -13,6 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::Config;
 use crate::llm::ToolSpec;
+use crate::runtime::ShellLauncher;
 use crate::skills::Skill;
 
 #[derive(Clone)]
@@ -22,6 +23,10 @@ pub struct ToolCtx {
     pub shell_timeout_secs: u64,
     pub max_output_chars: usize,
     pub skills: Vec<Skill>,
+    pub shell_launcher: Option<Arc<dyn ShellLauncher>>,
+    /// Set when the session explicitly requested a runtime that cannot be
+    /// resolved; the shell tool must fail instead of silently using the host.
+    pub shell_error: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -189,8 +194,14 @@ mod tests {
     #[test]
     fn resolves_relative_and_absolute() {
         let workspace = Path::new("/tmp/workspace");
-        assert_eq!(resolve_path(workspace, "a.txt"), PathBuf::from("/tmp/workspace/a.txt"));
-        assert_eq!(resolve_path(workspace, "/etc/hosts"), PathBuf::from("/etc/hosts"));
+        assert_eq!(
+            resolve_path(workspace, "a.txt"),
+            PathBuf::from("/tmp/workspace/a.txt")
+        );
+        assert_eq!(
+            resolve_path(workspace, "/etc/hosts"),
+            PathBuf::from("/etc/hosts")
+        );
     }
 
     #[test]

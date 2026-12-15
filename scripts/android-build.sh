@@ -10,6 +10,7 @@ if [ ! -d src-tauri/gen/android ]; then
   CI=true pnpm tauri android init
 fi
 bash scripts/patch-android.sh
+bash scripts/prepare-proot-android.sh
 
 # shellcheck disable=SC1091
 . scripts/android-env.sh

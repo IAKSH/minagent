@@ -4,6 +4,7 @@ import Sidebar from "./components/Sidebar";
 import Toast from "./components/Toast";
 import { useAgent } from "./lib/useAgent";
 import { useMcp } from "./lib/useMcp";
+import { useProot } from "./lib/useProot";
 import { usePlugins } from "./lib/usePlugins";
 import { registerBackHandler } from "./lib/nativeChrome";
 import { useTheme } from "./lib/useTheme";
@@ -19,6 +20,7 @@ export default function App() {
   const agent = useAgent();
   const plugins = usePlugins();
   const mcp = useMcp();
+  const proot = useProot(agent.appInfo?.platform === "android");
   const theme = useTheme();
   const [view, setView] = useState<View>({ kind: "chat" });
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -76,6 +78,7 @@ export default function App() {
           <ChatView
             agent={agent}
             plugins={plugins}
+            proot={proot}
             navigate={navigate}
             onOpenSidebar={openSidebar}
           />
@@ -98,6 +101,7 @@ export default function App() {
           <SettingsView
             agent={agent}
             plugins={plugins}
+            proot={proot}
             navigate={navigate}
             onOpenSidebar={openSidebar}
             theme={theme.theme}

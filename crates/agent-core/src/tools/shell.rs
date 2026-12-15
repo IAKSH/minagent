@@ -5,6 +5,7 @@ use async_trait::async_trait;
 use serde_json::{json, Value};
 
 use crate::llm::ToolSpec;
+use crate::runtime::ShellCommand;
 use crate::tools::{
     arg_str, optional_str, optional_u64, resolve_path, truncate_output, Tool, ToolCtx, ToolOutput,
 };
@@ -14,9 +15,15 @@ pub struct RunCommandTool;
 /// Platform-specific shell invocation, kept pure so both branches are testable.
 pub fn shell_invocation(command: &str, windows: bool) -> (String, Vec<String>) {
     if windows {
-        ("cmd".to_string(), vec!["/C".to_string(), command.to_string()])
+        (
+            "cmd".to_string(),
+            vec!["/C".to_string(), command.to_string()],
+        )
     } else {
-        ("sh".to_string(), vec!["-c".to_string(), command.to_string()])
+        (
+            "sh".to_string(),
+            vec!["-c".to_string(), command.to_string()],
+        )
     }
 }
 
@@ -54,19 +61,44 @@ impl Tool for RunCommandTool {
             return ToolOutput::err(format!("工作目录不存在: {}", cwd.display()));
         }
 
-        let (program, arguments) = shell_invocation(&command, cfg!(windows));
-        let mut process = tokio::process::Command::new(&program);
+        let resolved = if let Some(error) = &ctx.shell_error {
+            Err(error.clone())
+        } else if let Some(launcher) = &ctx.shell_launcher {
+            launcher.command(&command, &cwd)
+        } else {
+            let (program, arguments) = shell_invocation(&command, cfg!(windows));
+            Ok(ShellCommand {
+                program,
+                args: arguments,
+                env: Vec::new(),
+                clear_env: false,
+            })
+        };
+        let resolved = match resolved {
+            Ok(resolved) => resolved,
+            Err(error) => return ToolOutput::err(error),
+        };
+
+        let mut process = tokio::process::Command::new(&resolved.program);
         process
-            .args(&arguments)
+            .args(&resolved.args)
             .current_dir(&cwd)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        if resolved.clear_env {
+            process.env_clear();
+        }
+        for (key, value) in &resolved.env {
+            process.env(key, value);
+        }
 
         let child = match process.spawn() {
             Ok(child) => child,
-            Err(error) => return ToolOutput::err(format!("无法启动命令: {error}")),
+            Err(error) => {
+                return ToolOutput::err(format!("无法启动命令（{}）: {error}", resolved.program))
+            }
         };
         let wait = async move { child.wait_with_output().await };
 
@@ -113,7 +145,11 @@ impl Tool for RunCommandTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+
     use tokio_util::sync::CancellationToken;
+
+    use crate::runtime::{ShellCommand, ShellLauncher};
 
     fn ctx(workspace: &std::path::Path) -> ToolCtx {
         ToolCtx {
@@ -122,6 +158,8 @@ mod tests {
             shell_timeout_secs: 5,
             max_output_chars: 10_000,
             skills: Vec::new(),
+            shell_launcher: None,
+            shell_error: None,
         }
     }
 
@@ -157,5 +195,52 @@ mod tests {
         assert!(output.is_error);
         assert!(output.content.contains("exit_code: 3"));
     }
-}
 
+    struct Launcher;
+
+    impl ShellLauncher for Launcher {
+        fn command(
+            &self,
+            _command: &str,
+            _cwd: &std::path::Path,
+        ) -> std::result::Result<ShellCommand, String> {
+            Ok(ShellCommand {
+                program: "/bin/sh".to_string(),
+                args: vec![
+                    "-c".to_string(),
+                    "printf '%s:%s' \"$MINAGENT_LAUNCHER\" \"$PATH\"".to_string(),
+                ],
+                env: vec![
+                    ("MINAGENT_LAUNCHER".to_string(), "yes".to_string()),
+                    ("PATH".to_string(), "/bin:/usr/bin".to_string()),
+                ],
+                clear_env: true,
+            })
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn uses_launcher_and_clears_environment() {
+        let workspace = std::env::temp_dir();
+        let mut context = ctx(&workspace);
+        context.shell_launcher = Some(Arc::new(Launcher));
+        let output = RunCommandTool
+            .call(json!({"command": "ignored"}), &context)
+            .await;
+        assert!(!output.is_error, "{}", output.content);
+        assert!(output.content.contains("yes:/bin:/usr/bin"));
+    }
+
+    #[tokio::test]
+    async fn reports_launcher_resolution_error() {
+        let workspace = std::env::temp_dir();
+        let mut context = ctx(&workspace);
+        context.shell_error = Some("PRoot 环境不可用".to_string());
+        let output = RunCommandTool
+            .call(json!({"command": "echo should-not-run"}), &context)
+            .await;
+        assert!(output.is_error);
+        assert!(output.content.contains("PRoot 环境不可用"));
+    }
+}

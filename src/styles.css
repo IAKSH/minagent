@@ -839,6 +839,16 @@ img {
   gap: 22px;
 }
 
+.messages.is-empty {
+  justify-content: flex-start;
+  justify-content: safe center;
+}
+
+.messages.is-empty > .empty-state {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+
 .messages > .message,
 .messages > .empty-state {
   width: 100%;
@@ -2807,6 +2817,283 @@ kbd {
   color: var(--warn);
 }
 
+/* ------------------------------------------------------------ Session setup */
+
+.session-setup {
+  max-width: 680px;
+  margin: 22px auto 0;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--panel);
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.session-setup-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.session-setup-head > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.session-setup-head strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.session-setup-head span {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.session-setup-head .session-setup-dirty {
+  flex: 0 0 auto;
+  padding: 2px 7px;
+  border: 1px solid var(--warn-border);
+  border-radius: 999px;
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+}
+
+.session-setup-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.setup-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.setup-field > span {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.setup-workspace {
+  flex: 1 1 100%;
+}
+
+.setup-runtime {
+  flex: 1 1 230px;
+}
+
+.setup-workspace-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.setup-workspace-row input,
+.setup-runtime select {
+  min-width: 0;
+  flex: 1;
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 7px 9px;
+  font-size: 12px;
+  outline: none;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.setup-workspace-row input {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.setup-workspace-row input:focus,
+.setup-runtime select:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--focus);
+}
+
+.setup-workspace-row .btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.setup-runtime-note {
+  min-height: 33px;
+  display: flex;
+  align-items: center;
+  padding: 7px 9px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.setup-apply {
+  flex: 0 0 auto;
+  min-height: 33px;
+}
+
+.session-setup-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.text-link {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.session-setup-note {
+  padding: 8px 10px;
+  border: 1px solid var(--accent-border);
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+.session-setup .inline-error {
+  margin: 0;
+}
+
+.view-env-badge,
+.view-env-mobile {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border: 1px solid var(--accent-border);
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  line-height: 1.5;
+}
+
+.view-env-mobile {
+  display: none;
+}
+
+/* ------------------------------------------------------- Workspace / PRoot */
+
+.input-with-button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.input-with-button input {
+  flex: 1;
+  min-width: 0;
+}
+
+.inline-warning {
+  padding: 8px 12px;
+  border: 1px solid var(--warn-border);
+  border-radius: 8px;
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 12px;
+}
+
+.proot-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.proot-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+}
+
+.proot-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.proot-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.proot-main strong {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-strong);
+  font-size: 13px;
+}
+
+.proot-main > span {
+  color: var(--text);
+  line-height: 1.5;
+}
+
+.proot-main small {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.status-pill {
+  padding: 2px 6px;
+  border: 1px solid var(--ok-border);
+  border-radius: 999px;
+  background: var(--ok-soft);
+  color: var(--ok);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 400;
+}
+
+.settings-section .inline-error {
+  margin: 0;
+}
+
 /* ---------------------------------------------------------------- Responsive */
 
 @media (hover: none) {
@@ -3155,6 +3442,60 @@ kbd {
 
   .view-actions .btn {
     padding: 5px 8px;
+  }
+}
+
+@media (max-width: 900px) {
+  .session-setup {
+    padding: 12px;
+    margin-top: 18px;
+  }
+
+  .setup-workspace-row {
+    flex-wrap: wrap;
+  }
+
+  .setup-workspace-row input {
+    flex: 1 1 100%;
+    min-height: 40px;
+    font-size: 16px;
+  }
+
+  .setup-workspace-row .btn {
+    flex: 1 1 auto;
+  }
+
+  .setup-runtime {
+    flex: 1 1 100%;
+  }
+
+  .setup-runtime select {
+    min-height: 40px;
+    font-size: 16px;
+  }
+
+  .setup-apply {
+    flex: 1 1 100%;
+  }
+
+  .session-setup-foot {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .proot-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .proot-row .btn {
+    align-self: flex-end;
+  }
+}
+
+@media (max-width: 560px) {
+  .view-env-mobile {
+    display: inline-flex;
   }
 }
 

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 use crate::error::{Error, Result};
-use crate::session::{Session, SessionSummary};
+use crate::session::{Session, SessionEnvironment, SessionSummary};
 
 #[derive(Clone, Debug)]
 pub struct SessionStore {
@@ -82,6 +82,43 @@ impl SessionStore {
         self.save(&session)?;
         Ok(session)
     }
+
+    pub fn create_with_environment(
+        &self,
+        workspace: impl Into<String>,
+        environment: SessionEnvironment,
+    ) -> Result<Session> {
+        let session = Session::new(workspace).with_environment(environment);
+        self.save(&session)?;
+        Ok(session)
+    }
+
+    /// Count persisted sessions that explicitly reference a PRoot environment.
+    /// Used to prevent deleting a rootfs still needed by a conversation.
+    pub fn environment_references(&self, id: &str) -> Result<usize> {
+        let mut count = 0;
+        for entry in std::fs::read_dir(&self.dir)? {
+            let Ok(entry) = entry else { continue };
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                continue;
+            }
+            let session: Session = match std::fs::read_to_string(&path)
+                .map_err(Error::from)
+                .and_then(|text| serde_json::from_str(&text).map_err(Error::from))
+            {
+                Ok(session) => session,
+                Err(error) => {
+                    eprintln!("skip corrupt session {:?}: {error}", path);
+                    continue;
+                }
+            };
+            if session.environment.proot_id() == Some(id) {
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
 }
 
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -97,3 +134,57 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_store() -> SessionStore {
+        let dir = std::env::temp_dir().join(format!(
+            "minagent-store-{}-{}",
+            std::process::id(),
+            Uuid::new_v4()
+        ));
+        SessionStore::new(dir).unwrap()
+    }
+
+    #[test]
+    fn counts_only_sessions_referencing_the_requested_proot_environment() {
+        let store = temp_store();
+        store.create("/tmp/native").unwrap();
+        store
+            .create_with_environment(
+                "/tmp/debian",
+                SessionEnvironment::Proot {
+                    id: "debian".to_string(),
+                },
+            )
+            .unwrap();
+        store
+            .create_with_environment(
+                "/tmp/debian-2",
+                SessionEnvironment::Proot {
+                    id: "debian".to_string(),
+                },
+            )
+            .unwrap();
+        store
+            .create_with_environment(
+                "/tmp/alpine",
+                SessionEnvironment::Proot {
+                    id: "alpine".to_string(),
+                },
+            )
+            .unwrap();
+
+        // Simulate a session written before `environment` existed, plus a corrupt file.
+        let mut legacy = serde_json::to_value(Session::new("/tmp/legacy")).unwrap();
+        legacy.as_object_mut().unwrap().remove("environment");
+        std::fs::write(store.dir().join("legacy.json"), legacy.to_string()).unwrap();
+        std::fs::write(store.dir().join("corrupt.json"), "{not json").unwrap();
+
+        assert_eq!(store.environment_references("debian").unwrap(), 2);
+        assert_eq!(store.environment_references("alpine").unwrap(), 1);
+        assert_eq!(store.environment_references("unknown").unwrap(), 0);
+        std::fs::remove_dir_all(store.dir()).ok();
+    }
+}

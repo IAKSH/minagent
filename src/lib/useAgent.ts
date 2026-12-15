@@ -7,10 +7,11 @@ import type {
   Message,
   SessionView,
   SessionSummary,
+  SessionEnvironment,
   ToastMessage,
 } from "../types";
 import { api, errorMessage, listenAgentEvents } from "./ipc";
-import { syncNativeRunActive } from "./nativeChrome";
+import { getAndroidNativeLibDir, syncNativeRunActive } from "./nativeChrome";
 
 export interface LiveTool {
   id: string;
@@ -39,6 +40,10 @@ export interface AgentController {
   retry: () => Promise<void>;
   compact: () => Promise<void>;
   newSession: () => Promise<void>;
+  updateSessionSetup: (
+    workspace: string,
+    environment: SessionEnvironment,
+  ) => Promise<void>;
   selectSession: (id: string) => Promise<void>;
   deleteSession: (id: string) => Promise<void>;
   renameSession: (id: string, title: string) => Promise<void>;
@@ -108,6 +113,14 @@ export function useAgent(): AgentController {
   }, []);
 
   const bootstrap = useCallback(async () => {
+    const nativeLibDir = getAndroidNativeLibDir();
+    if (nativeLibDir) {
+      try {
+        await api.setAndroidNativeLibDir(nativeLibDir);
+      } catch (err) {
+        console.warn("无法登记 Android 原生库目录", err);
+      }
+    }
     const [loadedConfig, info] = await Promise.all([api.getConfig(), api.appInfo()]);
     setConfig(loadedConfig);
     setAppInfo(info);
@@ -353,6 +366,27 @@ export function useAgent(): AgentController {
     }
   }, [refreshSessions]);
 
+  const updateSessionSetup = useCallback(
+    async (workspace: string, environment: SessionEnvironment) => {
+      const current = sessionRef.current;
+      if (!current) return;
+      try {
+        const view = await api.updateSessionSetup(
+          current.id,
+          workspace,
+          environment,
+        );
+        if (sessionRef.current?.id !== current.id) return;
+        setSession(view);
+        setError(null);
+      } catch (err) {
+        setError(errorMessage(err));
+        throw err;
+      }
+    },
+    [],
+  );
+
   const selectSession = useCallback(
     async (id: string) => {
       if (busyRef.current || sessionRef.current?.id === id) return;
@@ -410,6 +444,7 @@ export function useAgent(): AgentController {
   const saveConfig = useCallback(async (next: Config) => {
     const saved = await api.saveConfig(next);
     setConfig(saved);
+    setAppInfo(await api.appInfo());
     return saved;
   }, []);
 
@@ -434,6 +469,7 @@ export function useAgent(): AgentController {
       retry,
       compact,
       newSession,
+      updateSessionSetup,
       selectSession,
       deleteSession,
       renameSession,
@@ -459,6 +495,7 @@ export function useAgent(): AgentController {
       retry,
       compact,
       newSession,
+      updateSessionSetup,
       selectSession,
       deleteSession,
       renameSession,

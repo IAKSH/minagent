@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use tauri::Manager;
 
 use minagent_core::{Config, SessionStore};
+use minagent_proot::ProotRuntime;
 
 use crate::mcp_manager::McpManager;
 use crate::paths::Paths;
@@ -19,6 +20,7 @@ use crate::state::AppState;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let handle = app.handle().clone();
             let config_file = handle
@@ -38,6 +40,7 @@ pub fn run() {
             let media = minagent_core::MediaServer::start()?;
             let plugins = Arc::new(PluginManager::new(handle.clone(), paths.clone(), &config));
             let mcp = Arc::new(McpManager::new(handle.clone()));
+            let proot = Arc::new(ProotRuntime::new(paths.data_dir.join("proot")));
             let mcp_configs = config.mcp_servers.clone();
             app.manage(AppState {
                 paths,
@@ -47,6 +50,7 @@ pub fn run() {
                 media,
                 plugins: plugins.clone(),
                 mcp: mcp.clone(),
+                proot,
                 run: Mutex::new(None),
             });
             tauri::async_runtime::spawn(async move {
@@ -67,6 +71,7 @@ pub fn run() {
             commands::list_sessions,
             commands::get_session,
             commands::new_session,
+            commands::update_session_setup,
             commands::rename_session,
             commands::delete_session,
             commands::save_attachment,
@@ -90,6 +95,10 @@ pub fn run() {
             commands::delete_mcp_server,
             commands::set_mcp_enabled,
             commands::refresh_mcp_servers,
+            commands::set_android_native_lib_dir,
+            commands::proot_status,
+            commands::install_proot_environment,
+            commands::remove_proot_environment,
         ])
         .run(tauri::generate_context!())
         .expect("error while running MinAgent");

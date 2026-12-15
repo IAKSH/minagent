@@ -1,6 +1,7 @@
 interface NativeChromeBridge {
   applyTheme?: (background: string, isDark: boolean) => void;
   setRunActive?: (active: boolean) => void;
+  nativeLibDir?: () => string;
 }
 
 declare global {
@@ -85,5 +86,20 @@ export function syncNativeRunActive(active: boolean): void {
     bridge.setRunActive(active);
   } catch {
     // 原生桥不可用时不影响页面渲染。
+  }
+}
+
+/**
+ * Android 原生库目录。PRoot 的入口程序、loader 及动态库以 lib*.so 形式随 APK
+ * 的 jniLibs 安装在这里；其它平台没有该桥。
+ */
+export function getAndroidNativeLibDir(): string | null {
+  const bridge = typeof window !== "undefined" ? window.MinAgentNative : undefined;
+  if (!bridge?.nativeLibDir) return null;
+  try {
+    const value = bridge.nativeLibDir();
+    return typeof value === "string" && value.trim() ? value : null;
+  } catch {
+    return null;
   }
 }

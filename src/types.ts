@@ -52,6 +52,7 @@ export interface Session {
   created_at: string;
   updated_at: string;
   workspace: string;
+  environment: SessionEnvironment;
   messages: Message[];
   summary?: string | null;
   compactions: CompactionRecord[];
@@ -85,6 +86,25 @@ export interface SessionSummary {
   title: string;
   updated_at: string;
   message_count: number;
+}
+
+export type SessionEnvironment =
+  | { kind: "native" }
+  | { kind: "proot"; id: string };
+
+export interface ProotEnvironmentInfo {
+  id: string;
+  name: string;
+  description: string;
+  download_size: number;
+  installed: boolean;
+  rootfs_path?: string | null;
+}
+
+export interface ProotStatus {
+  supported: boolean;
+  reason?: string | null;
+  environments: ProotEnvironmentInfo[];
 }
 
 export interface ProviderConfig {

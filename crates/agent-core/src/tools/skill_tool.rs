@@ -42,11 +42,7 @@ impl Tool for LoadSkillTool {
             .iter()
             .find(|skill| skill.enabled && skill.name == name)
         {
-            Some(skill) => ToolOutput::ok(format!(
-                "# 技能: {}\n\n{}",
-                skill.name,
-                skill.body
-            )),
+            Some(skill) => ToolOutput::ok(format!("# 技能: {}\n\n{}", skill.name, skill.body)),
             None => {
                 let available: Vec<&str> = self
                     .skills
@@ -90,6 +86,8 @@ mod tests {
             shell_timeout_secs: 5,
             max_output_chars: 10_000,
             skills: Vec::new(),
+            shell_launcher: None,
+            shell_error: None,
         };
         let output = tool.call(json!({"name": "demo"}), &ctx).await;
         assert!(output.content.contains("do the thing"));
@@ -97,4 +95,3 @@ mod tests {
         assert!(missing.is_error);
     }
 }
-

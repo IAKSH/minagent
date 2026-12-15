@@ -1,0 +1,15 @@
+[package]
+name = "minagent-proot"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+minagent-core = { path = "../agent-core" }
+serde.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+futures-util.workspace = true
+sha2 = "0.10"
+tar = "0.4"
+xz2 = { version = "0.1", features = ["static"] }

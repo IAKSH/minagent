@@ -81,10 +81,7 @@ impl Message {
         Self::base(Role::User, content.into())
     }
 
-    pub fn user_with_attachments(
-        content: impl Into<String>,
-        attachments: Vec<Attachment>,
-    ) -> Self {
+    pub fn user_with_attachments(content: impl Into<String>, attachments: Vec<Attachment>) -> Self {
         let mut message = Self::base(Role::User, content.into());
         message.attachments = attachments;
         message
@@ -139,6 +136,32 @@ pub struct CompactionRecord {
     pub summary_chars: usize,
 }
 
+/// Where `run_command` executes. Project files always remain in the host
+/// workspace; this only selects the shell runtime.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SessionEnvironment {
+    #[default]
+    Native,
+    Proot {
+        /// Installed rootfs id managed by the Android PRoot runtime.
+        id: String,
+    },
+}
+
+impl SessionEnvironment {
+    pub fn is_native(&self) -> bool {
+        matches!(self, Self::Native)
+    }
+
+    pub fn proot_id(&self) -> Option<&str> {
+        match self {
+            Self::Native => None,
+            Self::Proot { id } => Some(id),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Session {
     pub id: Uuid,
@@ -146,6 +169,8 @@ pub struct Session {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub workspace: String,
+    #[serde(default)]
+    pub environment: SessionEnvironment,
     #[serde(default)]
     pub messages: Vec<Message>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -180,11 +205,17 @@ impl Session {
             created_at: now,
             updated_at: now,
             workspace: workspace.into(),
+            environment: SessionEnvironment::Native,
             messages: Vec::new(),
             summary: None,
             compactions: Vec::new(),
             stats: SessionStats::default(),
         }
+    }
+
+    pub fn with_environment(mut self, environment: SessionEnvironment) -> Self {
+        self.environment = environment;
+        self
     }
 
     pub fn touch(&mut self) {
@@ -281,8 +312,7 @@ impl Session {
                 return;
             };
             let last_is_tool = last.role == Role::Tool;
-            let last_is_tool_calls =
-                last.role == Role::Assistant && !last.tool_calls.is_empty();
+            let last_is_tool_calls = last.role == Role::Assistant && !last.tool_calls.is_empty();
             if last_is_tool_calls {
                 self.messages.pop();
                 self.touch();
@@ -291,12 +321,9 @@ impl Session {
             if !last_is_tool {
                 return;
             }
-            let anchor = self
-                .messages
-                .iter()
-                .rposition(|message| {
-                    message.role == Role::Assistant && !message.tool_calls.is_empty()
-                });
+            let anchor = self.messages.iter().rposition(|message| {
+                message.role == Role::Assistant && !message.tool_calls.is_empty()
+            });
             let Some(anchor) = anchor else {
                 while matches!(self.messages.last(), Some(message) if message.role == Role::Tool) {
                     self.messages.pop();
@@ -349,7 +376,11 @@ impl Session {
                 self.touch();
             }
         }
-        if !self.messages.iter().any(|message| message.role == Role::User) {
+        if !self
+            .messages
+            .iter()
+            .any(|message| message.role == Role::User)
+        {
             return Err(Error::Session("没有可重试的用户消息".to_string()));
         }
         self.touch();
@@ -357,7 +388,10 @@ impl Session {
     }
 
     pub fn last_user_message(&self) -> Option<&Message> {
-        self.messages.iter().rev().find(|message| message.role == Role::User)
+        self.messages
+            .iter()
+            .rev()
+            .find(|message| message.role == Role::User)
     }
 
     pub fn summary(&self) -> SessionSummary {
@@ -365,7 +399,11 @@ impl Session {
             id: self.id,
             title: self.title.clone(),
             updated_at: self.updated_at,
-            message_count: self.messages.iter().filter(|message| !message.hidden).count(),
+            message_count: self
+                .messages
+                .iter()
+                .filter(|message| !message.hidden)
+                .count(),
         }
     }
 
@@ -393,11 +431,7 @@ mod tests {
     fn retry_keeps_completed_tool_round() {
         let mut session = Session::new("/tmp");
         session.append_user("hi".to_string());
-        session.append_assistant(
-            String::new(),
-            None,
-            vec![tool_call("call_1")],
-        );
+        session.append_assistant(String::new(), None, vec![tool_call("call_1")]);
         session.append_tool("call_1", "ok", false);
         assert!(!session.retry_prepare().unwrap());
         assert_eq!(session.messages.len(), 3);
@@ -422,11 +456,7 @@ mod tests {
     fn retry_drops_trailing_unanswered_tool_calls() {
         let mut session = Session::new("/tmp");
         session.append_user("hi".to_string());
-        session.append_assistant(
-            String::new(),
-            None,
-            vec![tool_call("call_1")],
-        );
+        session.append_assistant(String::new(), None, vec![tool_call("call_1")]);
         assert!(!session.retry_prepare().unwrap());
         assert_eq!(session.messages.len(), 1);
     }
@@ -446,5 +476,38 @@ mod tests {
         let mut session = Session::new("/tmp");
         session.append_assistant("hello".to_string(), None, Vec::new());
         assert!(session.retry_prepare().is_err());
+    }
+
+    #[test]
+    fn environment_serialization_round_trips() {
+        let environment = SessionEnvironment::Proot {
+            id: "debian".to_string(),
+        };
+        let text = serde_json::to_string(&environment).unwrap();
+        assert_eq!(text, r#"{"kind":"proot","id":"debian"}"#);
+        let parsed: SessionEnvironment = serde_json::from_str(&text).unwrap();
+        assert_eq!(parsed, environment);
+        assert!(SessionEnvironment::default().is_native());
+    }
+
+    #[test]
+    fn old_sessions_default_to_native_environment() {
+        let session: Session = serde_json::from_value(serde_json::json!({
+            "id": Uuid::new_v4(),
+            "title": "旧会话",
+            "created_at": Utc::now(),
+            "updated_at": Utc::now(),
+            "workspace": "/tmp"
+        }))
+        .unwrap();
+        assert!(session.environment.is_native());
+    }
+
+    #[test]
+    fn new_session_can_select_environment() {
+        let session = Session::new("/tmp").with_environment(SessionEnvironment::Proot {
+            id: "alpine".to_string(),
+        });
+        assert_eq!(session.environment.proot_id(), Some("alpine"));
     }
 }

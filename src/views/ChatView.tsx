@@ -4,16 +4,20 @@ import Composer from "../components/Composer";
 import ContextBar from "../components/ContextBar";
 import Icon from "../components/Icon";
 import MessageItem from "../components/MessageItem";
+import SessionSetup from "../components/SessionSetup";
 import SlotItems from "../components/SlotItems";
 import StatsPanel from "../components/StatsPanel";
 import StreamingBubble from "../components/StreamingBubble";
 import type { AgentController, LiveTool } from "../lib/useAgent";
+import { environmentLabel } from "../lib/environment";
+import type { ProotController } from "../lib/useProot";
 import type { PluginsController } from "../lib/usePlugins";
 import type { Message, View } from "../types";
 
 interface Props {
   agent: AgentController;
   plugins: PluginsController;
+  proot: ProotController;
   navigate: (view: View) => void;
   onOpenSidebar: () => void;
 }
@@ -39,6 +43,7 @@ const suggestions = [
 export default function ChatView({
   agent,
   plugins,
+  proot,
   navigate,
   onOpenSidebar,
 }: Props) {
@@ -85,6 +90,11 @@ export default function ChatView({
         element.scrollHeight - element.scrollTop - element.clientHeight < 80;
     };
     const keepAtBottomOnResize = () => {
+      // 空会话的“会话设置”卡片可能比可视区高，此时保持在最顶部而不是滚到底。
+      if (element.querySelector(".empty-state")) {
+        element.scrollTop = 0;
+        return;
+      }
       if (atBottomRef.current) {
         element.scrollTop = element.scrollHeight;
       }
@@ -108,6 +118,11 @@ export default function ChatView({
       lastSessionRef.current = sessionId;
       atBottomRef.current = true;
     }
+    if (visibleMessages.length === 0) {
+      element.scrollTop = 0;
+      atBottomRef.current = true;
+      return;
+    }
     if (atBottomRef.current) {
       element.scrollTop = element.scrollHeight;
     }
@@ -120,6 +135,7 @@ export default function ChatView({
   ]);
 
   const showReasoning = agent.config?.ui.show_reasoning ?? true;
+  const environment = agent.session?.environment;
 
   return (
     <section className={`view chat-view${agent.statsOpen ? " with-stats" : ""}`}>
@@ -137,9 +153,19 @@ export default function ChatView({
           <small className="view-subtitle">
             <Icon name="folder" size={12} />
             <span>{agent.session?.workspace ?? "未选择工作区"}</span>
+            {environment?.kind === "proot" ? (
+              <span className="view-env-badge">
+                {environmentLabel(environment, proot.status?.environments)}
+              </span>
+            ) : null}
           </small>
         </div>
         <div className="view-actions">
+          {environment?.kind === "proot" ? (
+            <span className="view-env-mobile">
+              {environmentLabel(environment, proot.status?.environments)}
+            </span>
+          ) : null}
           <SlotItems slot="chat_header" plugins={plugins} navigate={navigate} />
         </div>
       </header>
@@ -168,7 +194,12 @@ export default function ChatView({
       ) : null}
 
       <div className={`chat-body ${agent.statsOpen ? "with-stats" : ""}`}>
-        <div className="messages" ref={scrollRef}>
+        <div
+          className={`messages ${
+            visibleMessages.length === 0 && !agent.busy ? "is-empty" : ""
+          }`}
+          ref={scrollRef}
+        >
           {visibleMessages.length === 0 && !agent.busy ? (
             <div className="empty-state">
               <div className="empty-mark" aria-hidden="true">
@@ -179,6 +210,7 @@ export default function ChatView({
                 MinAgent 可以执行命令、读写文件，并加载技能、插件与 MCP
                 工具。描述目标，剩下的交给 Agent。
               </p>
+              <SessionSetup agent={agent} proot={proot} navigate={navigate} />
               <div className="suggestions">
                 {suggestions.map(({ title, desc, text }) => (
                   <button

@@ -28,7 +28,9 @@ impl Tool for ReadFileTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "read_file".to_string(),
-            description: "读取文本文件，返回带行号的内容。支持 offset/limit 分页；二进制或超大文件会报错。".to_string(),
+            description:
+                "读取文本文件，返回带行号的内容。支持 offset/limit 分页；二进制或超大文件会报错。"
+                    .to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -217,6 +219,8 @@ mod tests {
             shell_timeout_secs: 5,
             max_output_chars: 100_000,
             skills: Vec::new(),
+            shell_launcher: None,
+            shell_error: None,
         }
     }
 
@@ -236,9 +240,7 @@ mod tests {
             .await;
         assert!(read.content.contains("1\tline1"));
         assert!(read.content.contains("3\tline3"));
-        let listed = ListDirTool
-            .call(json!({"path": "sub"}), &context)
-            .await;
+        let listed = ListDirTool.call(json!({"path": "sub"}), &context).await;
         assert!(listed.content.contains("a.txt"));
         std::fs::remove_dir_all(workspace).ok();
     }
@@ -267,11 +269,31 @@ mod tests {
         let workspace = temp_workspace();
         let context = ctx(&workspace);
         std::fs::write(workspace.join("bin"), [0u8, 1, 2, 3]).unwrap();
-        let read = ReadFileTool
-            .call(json!({"path": "bin"}), &context)
-            .await;
+        let read = ReadFileTool.call(json!({"path": "bin"}), &context).await;
         assert!(read.is_error);
         std::fs::remove_dir_all(workspace).ok();
     }
-}
 
+    #[tokio::test]
+    async fn file_tools_ignore_shell_runtime_errors() {
+        let workspace = temp_workspace();
+        let mut context = ctx(&workspace);
+        context.shell_error = Some("PRoot 环境不可用".to_string());
+        let written = WriteFileTool
+            .call(
+                json!({"path": "runtime.txt", "content": "still works"}),
+                &context,
+            )
+            .await;
+        assert!(!written.is_error, "{}", written.content);
+        let read = ReadFileTool
+            .call(json!({"path": "runtime.txt"}), &context)
+            .await;
+        assert!(!read.is_error, "{}", read.content);
+        assert!(read.content.contains("still works"));
+        let listed = ListDirTool.call(json!({}), &context).await;
+        assert!(!listed.is_error, "{}", listed.content);
+        assert!(listed.content.contains("runtime.txt"));
+        std::fs::remove_dir_all(workspace).ok();
+    }
+}

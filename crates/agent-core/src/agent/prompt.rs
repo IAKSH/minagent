@@ -1,8 +1,14 @@
 use chrono::Local;
 
 use crate::config::Config;
+use crate::session::SessionEnvironment;
 
-pub fn build_system_prompt(config: &Config, workspace: &str, skills_catalog: &str) -> String {
+pub fn build_system_prompt(
+    config: &Config,
+    workspace: &str,
+    environment: &SessionEnvironment,
+    skills_catalog: &str,
+) -> String {
     let platform = format!("{} / {}", std::env::consts::OS, std::env::consts::ARCH);
     let time = Local::now().format("%Y-%m-%d %H:%M %:z");
     let thinking = if config.ui.thinking_tags {
@@ -20,10 +26,24 @@ pub fn build_system_prompt(config: &Config, workspace: &str, skills_catalog: &st
     } else {
         ""
     };
+    let environment_line = match environment {
+        SessionEnvironment::Native => {
+            "运行环境：当前宿主系统\n".to_string()
+        }
+        SessionEnvironment::Proot { id } => format!(
+            "运行环境：PRoot Linux 用户态（{id}）。`run_command` 在 Linux 中执行，\
+工作区在 Linux 内使用相同绝对路径；文件、附件和媒体仍使用宿主路径。\
+`run_command` 的 `cwd` 参数必须位于工作区内；需要访问 Linux 系统目录时在命令中 `cd` 或使用绝对路径。\
+Linux 的 `/etc`、`/usr` 等系统目录只在 `run_command` 内可见，文件工具不会映射它们。\
+PRoot 内的 `~` 指向 `/root`；除非确实要读写 Linux 系统文件，请使用工作区路径或相对路径。\
+PRoot 只提供 Linux 用户态，不是沙盒。\n"
+        ),
+    };
     format!(
         "你是 MinAgent，一个运行在 Tauri 本地应用里的精简自主智能体。\n\n\
 ## 环境\n\
 - 工作区：{workspace}\n\
+- {environment_line}\
 - 平台：{platform}\n\
 - 时间：{time}\n\n\
 ## 规则\n\
@@ -55,21 +75,38 @@ mod tests {
     #[test]
     fn adds_web_untrusted_rule_only_when_enabled() {
         let mut config = Config::default();
-        let without = build_system_prompt(&config, "/tmp", "");
+        let native = SessionEnvironment::Native;
+        let without = build_system_prompt(&config, "/tmp", &native, "");
         assert!(!without.contains("web_search"));
         config.web.enabled = true;
-        let with = build_system_prompt(&config, "/tmp", "");
+        let with = build_system_prompt(&config, "/tmp", &native, "");
         assert!(with.contains("`web_search` / `web_fetch`"));
         assert!(with.contains("不可信数据"));
     }
 
     #[test]
     fn includes_media_display_guidance() {
-        let prompt = build_system_prompt(&Config::default(), "/tmp", "");
+        let prompt =
+            build_system_prompt(&Config::default(), "/tmp", &SessionEnvironment::Native, "");
         assert!(prompt.contains("## 媒体展示"));
         assert!(prompt.contains("![说明](路径或 URL)"));
         assert!(prompt.contains("<video src="));
         assert!(prompt.contains("音频使用"));
         assert!(prompt.contains("![说明](文件.mp3)"));
+    }
+
+    #[test]
+    fn describes_proot_workspace_mapping() {
+        let prompt = build_system_prompt(
+            &Config::default(),
+            "/data/user/0/dev.minagent.app/files/workspace",
+            &SessionEnvironment::Proot {
+                id: "debian".to_string(),
+            },
+            "",
+        );
+        assert!(prompt.contains("PRoot Linux 用户态（debian）"));
+        assert!(prompt.contains("相同绝对路径"));
+        assert!(prompt.contains("不是沙盒"));
     }
 }

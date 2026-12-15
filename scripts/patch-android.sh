@@ -13,6 +13,7 @@ ACTIVITY="$ROOT/src-tauri/gen/android/app/src/main/java/dev/minagent/app/MainAct
 SERVICE="$ROOT/src-tauri/gen/android/app/src/main/java/dev/minagent/app/RunForegroundService.kt"
 STAT_ICON="$ROOT/src-tauri/gen/android/app/src/main/res/drawable/ic_stat_minagent.xml"
 MANIFEST="$ROOT/src-tauri/gen/android/app/src/main/AndroidManifest.xml"
+GRADLE="$ROOT/src-tauri/gen/android/app/build.gradle.kts"
 
 if [ ! -d "$ROOT/src-tauri/gen/android" ]; then
   echo "android 工程尚未生成，跳过补丁（先运行 CI=true pnpm tauri android init）"
@@ -100,6 +101,10 @@ class MainActivity : TauriActivity() {
 
 
   private inner class Bridge {
+    /** PRoot 的入口与 loader 以 APK 原生库形式安装在这里。 */
+    @JavascriptInterface
+    fun nativeLibDir(): String = this@MainActivity.applicationInfo.nativeLibraryDir
+
     @JavascriptInterface
     fun setRunActive(active: Boolean) {
       runOnUiThread {
@@ -328,6 +333,31 @@ service = (
 if 'android:name=".RunForegroundService"' not in text:
     text = text.replace("    </application>", service + "    </application>", 1)
 path.write_text(text, encoding="utf-8")
+PY
+
+python3 - "$GRADLE" <<'PY'
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+text = path.read_text(encoding="utf-8")
+if "libproot*.so" not in text:
+    marker = "    buildFeatures {\n        buildConfig = true\n    }\n"
+    if marker not in text:
+        raise SystemExit(f"cannot find buildFeatures block in {path}")
+    block = (
+        marker
+        + "\n    packaging {\n"
+        + "        jniLibs {\n"
+        + "            // PRoot 必须在 nativeLibraryDir 中以普通文件存在才能被 exec；\n"
+        + "            // 不提取到磁盘时 Android 只允许从 APK 映射 .so。\n"
+        + "            useLegacyPackaging = true\n"
+        + "            keepDebugSymbols.add(\"**/libproot*.so\")\n"
+        + "        }\n"
+        + "    }\n"
+    )
+    text = text.replace(marker, block, 1)
+    path.write_text(text, encoding="utf-8")
 PY
 
 echo "patched: $ACTIVITY"

@@ -5,6 +5,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use minagent_core::{Config, SessionStore};
+use minagent_proot::ProotRuntime;
 
 use crate::mcp_manager::McpManager;
 use crate::paths::Paths;
@@ -24,11 +25,15 @@ pub struct AppState {
     pub media: minagent_core::MediaServer,
     pub plugins: Arc<PluginManager>,
     pub mcp: Arc<McpManager>,
+    pub proot: Arc<ProotRuntime>,
     pub run: Mutex<Option<RunHandle>>,
 }
 
 impl AppState {
     pub fn running_session(&self) -> Option<Uuid> {
-        self.run.lock().ok().and_then(|run| run.as_ref().map(|handle| handle.session_id))
+        self.run
+            .lock()
+            .ok()
+            .and_then(|run| run.as_ref().map(|handle| handle.session_id))
     }
 }

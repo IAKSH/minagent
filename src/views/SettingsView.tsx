@@ -4,6 +4,8 @@ import Icon from "../components/Icon";
 import SlotItems from "../components/SlotItems";
 import { api, errorMessage } from "../lib/ipc";
 import type { AgentController } from "../lib/useAgent";
+import { pickDirectory } from "../lib/pickDirectory";
+import type { ProotController } from "../lib/useProot";
 import type { PluginsController } from "../lib/usePlugins";
 import type { Theme } from "../lib/useTheme";
 import type { Config, View, WebSearchProvider } from "../types";
@@ -12,9 +14,16 @@ function clone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
+function formatBytes(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${bytes} B`;
+}
+
 interface Props {
   agent: AgentController;
   plugins: PluginsController;
+  proot: ProotController;
   navigate: (view: View) => void;
   onOpenSidebar: () => void;
   theme: Theme;
@@ -24,6 +33,7 @@ interface Props {
 export default function SettingsView({
   agent,
   plugins,
+  proot,
   navigate,
   onOpenSidebar,
   theme,
@@ -38,6 +48,7 @@ export default function SettingsView({
   const [webTestResult, setWebTestResult] = useState("");
   const [webTestError, setWebTestError] = useState<string | null>(null);
   const [testingWeb, setTestingWeb] = useState(false);
+  const [removeCandidate, setRemoveCandidate] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -113,6 +124,18 @@ export default function SettingsView({
       setWebTestError(errorMessage(err));
     } finally {
       setTestingWeb(false);
+    }
+  };
+
+  const chooseDefaultWorkspace = async () => {
+    try {
+      const picked = await pickDirectory(draft?.workspace || agent.appInfo?.workspace);
+      if (!picked) return;
+      patch((next) => {
+        next.workspace = picked;
+      });
+    } catch (err) {
+      setError(errorMessage(err));
     }
   };
 
@@ -623,20 +646,130 @@ export default function SettingsView({
             <h3>工作区</h3>
             <label className="form-field">
               <span>路径（留空使用应用默认工作区）</span>
-              <input
-                value={draft.workspace ?? ""}
-                placeholder={info?.workspace ?? ""}
-                onChange={(event) =>
-                  patch((next) => {
-                    next.workspace = event.target.value || null;
-                  })
-                }
-              />
+              <div className="input-with-button">
+                <input
+                  value={draft.workspace ?? ""}
+                  placeholder={info?.workspace ?? ""}
+                  onChange={(event) =>
+                    patch((next) => {
+                      next.workspace = event.target.value || null;
+                    })
+                  }
+                />
+                {info?.platform !== "android" ? (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => {
+                      chooseDefaultWorkspace().catch(() => undefined);
+                    }}
+                  >
+                    选择目录
+                  </button>
+                ) : null}
+              </div>
             </label>
             <div className="hint">
-              修改工作区只影响新会话；已有会话保留创建时的工作区。
+              修改工作区只影响之后新建的会话；已有会话保留创建时的工作区。
+              {info?.platform === "android"
+                ? " Android 仅支持应用私有目录内的路径。"
+                : " 新建会话时仍可单独指定其它工作区。"}
             </div>
           </section>
+
+          {info?.platform === "android" ? (
+            <section className="settings-section">
+              <div className="section-head">
+                <h3>Linux 环境（PRoot）</h3>
+                <span className="section-note">仅 Android arm64</span>
+              </div>
+              <div className="hint">
+                PRoot 是可选环境：在新建会话中选择后，<code>run_command</code>{" "}
+                会在 Linux 用户态中执行；工作区仍使用宿主项目目录，文件工具、附件与媒体不受影响。
+                它只提供 Linux 工具链，不是沙盒。
+              </div>
+              {!proot.status && proot.loading ? (
+                <div className="empty-hint">正在检查 PRoot 运行时…</div>
+              ) : null}
+              {proot.status && !proot.status.supported ? (
+                <div className="inline-warning">
+                  {proot.status.reason ?? "当前设备或构建不支持 PRoot 环境"}
+                </div>
+              ) : null}
+              {proot.status?.supported ? (
+                <div className="proot-list">
+                  {proot.status.environments.map((environment) => (
+                    <div className="proot-row" key={environment.id}>
+                      <div className="proot-main">
+                        <strong>
+                          {environment.name}
+                          {environment.installed ? (
+                            <span className="status-pill">已安装</span>
+                          ) : null}
+                        </strong>
+                        <span>{environment.description}</span>
+                        <small>
+                          rootfs 下载约 {formatBytes(environment.download_size)}；安装后可跨会话复用
+                        </small>
+                      </div>
+                      {environment.installed ? (
+                        removeCandidate === environment.id ? (
+                          <div className="proot-actions">
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              disabled={Boolean(proot.busyId) || agent.busy}
+                              onClick={() => setRemoveCandidate(null)}
+                            >
+                              取消
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-primary"
+                              disabled={Boolean(proot.busyId) || agent.busy}
+                              onClick={() => {
+                                setRemoveCandidate(null);
+                                proot.remove(environment.id).catch(() => undefined);
+                              }}
+                            >
+                              {proot.busyId === environment.id ? "删除中…" : "确认删除"}
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            disabled={Boolean(proot.busyId) || agent.busy}
+                            onClick={() => setRemoveCandidate(environment.id)}
+                          >
+                            删除
+                          </button>
+                        )
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          disabled={Boolean(proot.busyId) || agent.busy}
+                          onClick={() => {
+                            proot.install(environment.id).catch(() => undefined);
+                          }}
+                        >
+                          {proot.busyId === environment.id ? "安装中…" : "安装"}
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+              {proot.error ? <div className="inline-error">{proot.error}</div> : null}
+              {proot.status?.supported ? (
+                <div className="hint">
+                  首次安装需要联网下载 rootfs，期间请保持应用在前台。环境被会话引用时不能删除。
+                  PRoot 来自 Termux proot 项目（GPLv2），rootfs 来自 Termux proot-distro。
+                </div>
+              ) : null}
+            </section>
+          ) : null}
 
           <section className="settings-section">
             <h3>应用信息</h3>

@@ -1,3 +1,5 @@
+use std::fs;
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
@@ -13,14 +15,16 @@ use minagent_core::agent::{Agent, TurnInput, TurnSink};
 use minagent_core::attachment::{Attachment, MAX_ATTACHMENTS_PER_MESSAGE, MAX_ATTACHMENT_BYTES};
 use minagent_core::config::{validate_mcp_server, Config, McpServerConfig, WebConfig};
 use minagent_core::llm::openai::OpenAiClient;
-use minagent_core::session::{Session, SessionView};
+use minagent_core::runtime::SessionRuntime;
+use minagent_core::session::{Session, SessionEnvironment, SessionView};
 use minagent_core::skills::{SkillInfo, SkillStore};
 use minagent_core::tools::{Tool, ToolRegistry};
 use minagent_core::{Error as CoreError, SessionStore};
+use minagent_proot::ProotEnvironmentInfo;
 
 use crate::events;
-use crate::paths::Paths;
 use crate::mcp_manager::{McpManager, McpServerInfo};
+use crate::paths::Paths;
 use crate::plugin_manager::{PluginInfo, PluginManager, PluginUiState};
 use crate::state::{AppState, RunHandle};
 
@@ -83,6 +87,13 @@ pub struct AppInfo {
 }
 
 #[derive(Serialize)]
+pub struct ProotStatus {
+    supported: bool,
+    reason: Option<String>,
+    environments: Vec<ProotEnvironmentInfo>,
+}
+
+#[derive(Serialize)]
 pub struct RunStatus {
     running: bool,
     session_id: Option<String>,
@@ -113,14 +124,179 @@ fn workspace_for(config: &Config, paths: &Paths) -> String {
         .as_deref()
         .filter(|workspace| !workspace.trim().is_empty())
         .map(str::to_string)
-        .unwrap_or_else(|| paths.workspace.display().to_string())
+        .unwrap_or_else(|| app_default_workspace(paths).display().to_string())
 }
 
-fn build_skills(
-    paths: &Paths,
-    config: &Config,
-    plugins: &PluginManager,
-) -> ApiResult<SkillStore> {
+fn app_default_workspace(paths: &Paths) -> PathBuf {
+    paths.data_dir.join("workspace")
+}
+
+fn clean_path_string(path: &Path) -> String {
+    let text = path.display().to_string();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        text
+    }
+}
+
+fn validate_workspace_path(path: &Path, create: bool, data_dir: &Path) -> ApiResult<String> {
+    if path.as_os_str().is_empty() {
+        return Err(ApiError::new("workspace", "工作区路径不能为空"));
+    }
+    if !path.is_absolute() {
+        return Err(ApiError::new("workspace", "工作区必须使用绝对路径"));
+    }
+    if cfg!(target_os = "android") {
+        if path
+            .components()
+            .any(|component| matches!(component, Component::ParentDir))
+        {
+            return Err(ApiError::new("workspace", "Android 工作区路径不能包含 .."));
+        }
+        if !path.exists() && !path.starts_with(data_dir) {
+            return Err(ApiError::new(
+                "workspace",
+                "Android 只支持应用私有目录内的工作区",
+            ));
+        }
+    }
+    if !path.exists() {
+        if !create {
+            return Err(ApiError::new(
+                "workspace",
+                format!("工作区不存在: {}", path.display()),
+            ));
+        }
+        fs::create_dir_all(path).map_err(|error| {
+            ApiError::new(
+                "workspace",
+                format!("无法创建工作区 {}: {error}", path.display()),
+            )
+        })?;
+    }
+    let canonical = fs::canonicalize(path).map_err(|error| {
+        ApiError::new(
+            "workspace",
+            format!("无法解析工作区 {}: {error}", path.display()),
+        )
+    })?;
+    if cfg!(target_os = "android") {
+        let data = fs::canonicalize(data_dir).map_err(|error| {
+            ApiError::new("workspace", format!("无法解析应用数据目录: {error}"))
+        })?;
+        if !canonical.starts_with(&data) {
+            return Err(ApiError::new(
+                "workspace",
+                "Android 只支持应用私有目录内的工作区",
+            ));
+        }
+    }
+    let metadata = fs::metadata(&canonical).map_err(|error| {
+        ApiError::new(
+            "workspace",
+            format!("无法读取工作区 {}: {error}", canonical.display()),
+        )
+    })?;
+    if !metadata.is_dir() {
+        return Err(ApiError::new(
+            "workspace",
+            format!("工作区不是目录: {}", canonical.display()),
+        ));
+    }
+    Ok(clean_path_string(&canonical))
+}
+
+fn resolve_workspace(
+    state: &AppState,
+    requested: Option<&str>,
+    create_explicit: bool,
+) -> ApiResult<String> {
+    match requested.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(path) => {
+            validate_workspace_path(Path::new(path), create_explicit, &state.paths.data_dir)
+        }
+        None => {
+            let default = workspace_for(&config_of(state), &state.paths);
+            validate_workspace_path(Path::new(&default), true, &state.paths.data_dir)
+        }
+    }
+}
+
+fn proot_platform_supported() -> bool {
+    cfg!(all(target_os = "android", target_arch = "aarch64"))
+}
+
+fn validate_session_environment(
+    state: &AppState,
+    environment: &SessionEnvironment,
+) -> ApiResult<()> {
+    match environment {
+        SessionEnvironment::Native => Ok(()),
+        SessionEnvironment::Proot { id } => {
+            if !proot_platform_supported() {
+                return Err(ApiError::new(
+                    "environment",
+                    "当前平台或设备架构不支持 PRoot 环境",
+                ));
+            }
+            if !state.proot.libraries_ready() {
+                return Err(ApiError::new(
+                    "environment",
+                    "当前 APK 未包含 PRoot 运行时，请使用 scripts/android-build.sh 重新构建",
+                ));
+            }
+            if !state.proot.is_installed(id) {
+                return Err(ApiError::new(
+                    "environment",
+                    format!("PRoot 环境 `{id}` 尚未安装，请先在设置中安装"),
+                ));
+            }
+            Ok(())
+        }
+    }
+}
+
+fn proot_status_inner(state: &AppState) -> ProotStatus {
+    let platform = proot_platform_supported();
+    let libraries = platform && state.proot.libraries_ready();
+    let reason = if !platform {
+        Some("PRoot 仅支持 Android arm64".to_string())
+    } else if !libraries {
+        Some("当前 APK 未包含 PRoot 运行时".to_string())
+    } else {
+        None
+    };
+    ProotStatus {
+        supported: libraries,
+        reason,
+        environments: if libraries {
+            state.proot.list()
+        } else {
+            Vec::new()
+        },
+    }
+}
+
+fn ensure_proot_supported(state: &AppState) -> ApiResult<()> {
+    if !proot_platform_supported() {
+        return Err(ApiError::new(
+            "environment",
+            "当前平台或设备架构不支持 PRoot 环境",
+        ));
+    }
+    if !state.proot.libraries_ready() {
+        return Err(ApiError::new(
+            "environment",
+            "当前 APK 未包含 PRoot 运行时，请使用 scripts/android-build.sh 重新构建",
+        ));
+    }
+    Ok(())
+}
+
+fn build_skills(paths: &Paths, config: &Config, plugins: &PluginManager) -> ApiResult<SkillStore> {
     SkillStore::load(
         &paths.skills_dir,
         &config.skills_disabled,
@@ -133,14 +309,19 @@ fn make_agent(
     config: Config,
     skills: &SkillStore,
     tools: Vec<Arc<dyn Tool>>,
+    runtime: Option<Arc<dyn SessionRuntime>>,
 ) -> ApiResult<Agent> {
     let client = OpenAiClient::new(&config.provider)?.with_api_key(config.api_key());
-    Ok(Agent::new(
+    let mut agent = Agent::new(
         config,
         Arc::new(client),
         ToolRegistry::new(tools),
         skills.enabled(),
-    ))
+    );
+    if let Some(runtime) = runtime {
+        agent = agent.with_runtime(runtime);
+    }
+    Ok(agent)
 }
 
 fn combined_tools(
@@ -163,7 +344,7 @@ fn view_for(
     session: &Session,
 ) -> ApiResult<SessionView> {
     let tools = combined_tools(config, skills, plugins, mcp);
-    let agent = make_agent(config.clone(), skills, tools)?;
+    let agent = make_agent(config.clone(), skills, tools, None)?;
     Ok(agent.session_view(session))
 }
 
@@ -199,6 +380,7 @@ struct PreparedRun {
     sessions: SessionStore,
     skills: SkillStore,
     tools: Vec<Arc<dyn Tool>>,
+    runtime: Arc<dyn SessionRuntime>,
 }
 
 fn prepare_run(app: &AppHandle) -> ApiResult<PreparedRun> {
@@ -207,11 +389,13 @@ fn prepare_run(app: &AppHandle) -> ApiResult<PreparedRun> {
     config.validate_for_request()?;
     let skills = build_skills(&state.paths, &config, &state.plugins)?;
     let tools = combined_tools(&config, &skills, &state.plugins, &state.mcp);
+    let runtime: Arc<dyn SessionRuntime> = state.proot.clone();
     Ok(PreparedRun {
         config,
         sessions: state.sessions.clone(),
         skills,
         tools,
+        runtime,
     })
 }
 
@@ -226,8 +410,9 @@ async fn execute_run(
         sessions,
         skills,
         tools,
+        runtime,
     } = prepare_run(&app)?;
-    let agent = make_agent(config, &skills, tools)?;
+    let agent = make_agent(config, &skills, tools, Some(runtime))?;
     let mut session = sessions.load(session_id)?;
     let mut sink = {
         let app_emit = app.clone();
@@ -255,14 +440,19 @@ async fn execute_run(
     Ok(())
 }
 
-async fn compact_run(app: AppHandle, session_id: Uuid, cancel: CancellationToken) -> ApiResult<bool> {
+async fn compact_run(
+    app: AppHandle,
+    session_id: Uuid,
+    cancel: CancellationToken,
+) -> ApiResult<bool> {
     let PreparedRun {
         config,
         sessions,
         skills,
         tools,
+        runtime,
     } = prepare_run(&app)?;
-    let agent = make_agent(config, &skills, tools)?;
+    let agent = make_agent(config, &skills, tools, Some(runtime))?;
     let mut session = sessions.load(session_id)?;
     let mut sink = {
         let app_emit = app.clone();
@@ -274,9 +464,7 @@ async fn compact_run(app: AppHandle, session_id: Uuid, cancel: CancellationToken
             },
         )
     };
-    let compacted = agent
-        .compact(&mut session, true, &mut sink, cancel)
-        .await?;
+    let compacted = agent.compact(&mut session, true, &mut sink, cancel).await?;
     sessions.save(&session)?;
     events::emit_value(
         &app,
@@ -294,6 +482,13 @@ pub fn get_config(state: State<'_, AppState>) -> Config {
 pub fn save_config(state: State<'_, AppState>, mut config: Config) -> ApiResult<Config> {
     config.normalize();
     config.validate_web().map_err(ApiError::from)?;
+    if let Some(workspace) = config.workspace.clone() {
+        config.workspace = Some(validate_workspace_path(
+            Path::new(&workspace),
+            true,
+            &state.paths.data_dir,
+        )?);
+    }
     config.save(&state.paths.config_file)?;
     if let Ok(mut current) = state.config.write() {
         *current = config.clone();
@@ -336,6 +531,68 @@ pub fn app_info(state: State<'_, AppState>) -> AppInfo {
         skills_dir: state.paths.skills_dir.display().to_string(),
         plugins_dir: state.paths.plugins_dir.display().to_string(),
     }
+}
+
+#[tauri::command]
+pub fn set_android_native_lib_dir(state: State<'_, AppState>, path: String) -> ApiResult<()> {
+    #[cfg(target_os = "android")]
+    {
+        if proot_platform_supported() {
+            let dir = PathBuf::from(path);
+            if !dir.is_dir() {
+                return Err(ApiError::new("environment", "Android 原生库目录不存在"));
+            }
+            state.proot.set_native_lib_dir(dir);
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = (state, path);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn proot_status(state: State<'_, AppState>) -> ProotStatus {
+    proot_status_inner(&state)
+}
+
+#[tauri::command]
+pub async fn install_proot_environment(
+    state: State<'_, AppState>,
+    id: String,
+) -> ApiResult<ProotStatus> {
+    ensure_idle(&state)?;
+    ensure_proot_supported(&state)?;
+    state
+        .proot
+        .install(&id)
+        .await
+        .map_err(|error| ApiError::new("proot", error.to_string()))?;
+    Ok(proot_status_inner(&state))
+}
+
+#[tauri::command]
+pub async fn remove_proot_environment(
+    state: State<'_, AppState>,
+    id: String,
+) -> ApiResult<ProotStatus> {
+    ensure_idle(&state)?;
+    ensure_proot_supported(&state)?;
+    let references = state
+        .sessions
+        .environment_references(&id)
+        .map_err(ApiError::from)?;
+    if references > 0 {
+        return Err(ApiError::new(
+            "in_use",
+            format!("仍有 {references} 个会话使用该环境，不能删除"),
+        ));
+    }
+    state
+        .proot
+        .remove(&id)
+        .await
+        .map_err(|error| ApiError::new("proot", error.to_string()))?;
+    Ok(proot_status_inner(&state))
 }
 
 /// 把对话里引用的图片/视频/音频解析成本机文件，返回 WebView 可直接加载的 URL：
@@ -389,8 +646,18 @@ fn register_android_asset(app: &AppHandle, path: &std::path::Path) -> ApiResult<
     let mut encoded = String::with_capacity(path.as_os_str().len() * 3);
     for byte in path.to_string_lossy().as_bytes() {
         match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'!' | b'~'
-            | b'*' | b'\'' | b'(' | b')' => encoded.push(*byte as char),
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'!'
+            | b'~'
+            | b'*'
+            | b'\''
+            | b'('
+            | b')' => encoded.push(*byte as char),
             _ => {
                 let _ = write!(encoded, "%{byte:02X}");
             }
@@ -414,10 +681,45 @@ pub fn get_session(state: State<'_, AppState>, session_id: String) -> ApiResult<
 }
 
 #[tauri::command]
-pub fn new_session(state: State<'_, AppState>) -> ApiResult<SessionView> {
+pub fn new_session(
+    state: State<'_, AppState>,
+    workspace: Option<String>,
+    environment: Option<SessionEnvironment>,
+) -> ApiResult<SessionView> {
     let config = config_of(&state);
-    let workspace = workspace_for(&config, &state.paths);
-    let session = state.sessions.create(workspace)?;
+    let environment = environment.unwrap_or_default();
+    validate_session_environment(&state, &environment)?;
+    let workspace = resolve_workspace(&state, workspace.as_deref(), true)?;
+    let session = state
+        .sessions
+        .create_with_environment(workspace, environment)?;
+    let skills = build_skills(&state.paths, &config, &state.plugins)?;
+    view_for(&config, &skills, &state.plugins, &state.mcp, &session)
+}
+
+#[tauri::command]
+pub fn update_session_setup(
+    state: State<'_, AppState>,
+    session_id: String,
+    workspace: Option<String>,
+    environment: SessionEnvironment,
+) -> ApiResult<SessionView> {
+    ensure_idle(&state)?;
+    let id = parse_uuid(&session_id)?;
+    let mut session = state.sessions.load(id)?;
+    if !session.messages.is_empty() {
+        return Err(ApiError::new(
+            "session",
+            "会话已经开始，不能修改工作区或运行环境",
+        ));
+    }
+    validate_session_environment(&state, &environment)?;
+    let workspace = resolve_workspace(&state, workspace.as_deref(), true)?;
+    session.workspace = workspace;
+    session.environment = environment;
+    session.touch();
+    state.sessions.save(&session)?;
+    let config = config_of(&state);
     let skills = build_skills(&state.paths, &config, &state.plugins)?;
     view_for(&config, &skills, &state.plugins, &state.mcp, &session)
 }
@@ -544,7 +846,8 @@ pub async fn retry_turn(app: AppHandle, session_id: String) -> ApiResult<()> {
     let cancel = begin_run(&app, id)?;
     let app_for_task = app.clone();
     tauri::async_runtime::spawn(async move {
-        if let Err(error) = execute_run(app_for_task.clone(), id, TurnInput::retry(), cancel).await {
+        if let Err(error) = execute_run(app_for_task.clone(), id, TurnInput::retry(), cancel).await
+        {
             emit_run_error(&app_for_task, &error);
         }
         clear_run(&app_for_task);
@@ -653,7 +956,9 @@ pub fn list_plugins(state: State<'_, AppState>) -> Vec<PluginInfo> {
 }
 
 #[tauri::command]
-pub fn get_plugin_ui(state: State<'_, AppState>) -> std::collections::HashMap<String, PluginUiState> {
+pub fn get_plugin_ui(
+    state: State<'_, AppState>,
+) -> std::collections::HashMap<String, PluginUiState> {
     state.plugins.ui_snapshot()
 }
 
@@ -711,8 +1016,6 @@ pub async fn plugin_action(
         .await
         .map_err(|error| ApiError::new("plugin", error))
 }
-
-
 
 #[tauri::command]
 pub fn list_mcp_servers(state: State<'_, AppState>) -> Vec<McpServerInfo> {
