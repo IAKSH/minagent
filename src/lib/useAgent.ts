@@ -25,6 +25,15 @@ export interface LiveTool {
   output?: string;
 }
 
+interface RunState {
+  streamingText: string;
+  streamingReasoning: string;
+  liveTools: LiveTool[];
+  view: SessionView | null;
+}
+
+const EMPTY_TOOLS: LiveTool[] = [];
+
 function appendLiveOutput(tool: LiveTool, text: string): string {
   return truncateOutputTail(
     `${tool.output ?? ""}${text}`,
@@ -37,12 +46,12 @@ export interface AgentController {
   appInfo: AppInfo | null;
   sessions: SessionSummary[];
   session: SessionView | null;
-  /** 是否有任意会话正在运行（后端同一时刻只允许一个运行）。 */
+  /** 是否有任意会话正在运行。 */
   busy: boolean;
   /** 当前查看的会话是否正在运行。 */
   sessionBusy: boolean;
-  /** 正在运行的会话 ID；用于在会话栏中标记运行中的会话。 */
-  runningSessionId: string | null;
+  /** 正在运行的会话 ID 列表；用于会话栏标记与启动/恢复校准。 */
+  runningSessionIds: string[];
   streamingText: string;
   streamingReasoning: string;
   liveTools: LiveTool[];
@@ -66,11 +75,6 @@ export interface AgentController {
   saveConfig: (config: Config) => Promise<Config>;
   refreshSessions: () => Promise<void>;
   clearError: () => void;
-}
-
-interface ScopedError {
-  sessionId: string | null;
-  message: string;
 }
 
 function readFileAsBase64(file: File): Promise<{ data: string; mime: string }> {
@@ -98,122 +102,140 @@ export function useAgent(): AgentController {
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [session, setSession] = useState<SessionView | null>(null);
-  const [runningSessionId, setRunningSessionId] = useState<string | null>(null);
-  const [streamingText, setStreamingText] = useState("");
-  const [streamingReasoning, setStreamingReasoning] = useState("");
-  const [liveTools, setLiveTools] = useState<LiveTool[]>([]);
-  const [error, setError] = useState<ScopedError | null>(null);
+  const [runs, setRuns] = useState<Record<string, RunState>>({});
+  const [errors, setErrors] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState<ToastMessage | null>(null);
   const [statsOpen, setStatsOpen] = useState(false);
 
   const sessionRef = useRef<SessionView | null>(null);
-  const runningSessionIdRef = useRef<string | null>(null);
-  // 运行中会话的缓存视图：切换出去后仍按事件更新，切回时可直接恢复实时内容。
-  const runSessionRef = useRef<SessionView | null>(null);
-  const lastRunSessionIdRef = useRef<string | null>(null);
+  const runsRef = useRef<Record<string, RunState>>({});
   const sessionRequestRef = useRef(0);
   const initialized = useRef(false);
 
-  const busy = runningSessionId !== null;
-  const sessionBusy =
-    runningSessionId !== null && runningSessionId === session?.id;
-  const visibleError =
-    error && (error.sessionId === null || error.sessionId === session?.id)
-      ? error.message
-      : null;
+  const runningSessionIds = useMemo(() => Object.keys(runs), [runs]);
+  const busy = runningSessionIds.length > 0;
+  const currentRun = session ? runs[session.id] : undefined;
+  const sessionBusy = Boolean(currentRun);
+  const streamingText = currentRun?.streamingText ?? "";
+  const streamingReasoning = currentRun?.streamingReasoning ?? "";
+  const liveTools = currentRun?.liveTools ?? EMPTY_TOOLS;
+  const visibleError = errors[session?.id ?? ""] ?? errors[""] ?? null;
 
   useEffect(() => {
     sessionRef.current = session;
   }, [session]);
 
   useEffect(() => {
-    syncNativeRunActive(runningSessionId !== null);
-  }, [runningSessionId]);
+    syncNativeRunActive(busy);
+  }, [busy]);
 
   const applySession = useCallback((view: SessionView | null) => {
     sessionRef.current = view;
     setSession(view);
   }, []);
 
+  const commitRuns = useCallback((next: Record<string, RunState>) => {
+    runsRef.current = next;
+    setRuns(next);
+  }, []);
+
+  const updateRun = useCallback(
+    (id: string, update: (run: RunState) => RunState) => {
+      const previous = runsRef.current;
+      const current = previous[id];
+      if (!current) return;
+      commitRuns({ ...previous, [id]: update(current) });
+    },
+    [commitRuns],
+  );
+
+  const createRun = useCallback(
+    (id: string, view: SessionView | null) => {
+      commitRuns({
+        ...runsRef.current,
+        [id]: {
+          streamingText: "",
+          streamingReasoning: "",
+          liveTools: [],
+          view,
+        },
+      });
+    },
+    [commitRuns],
+  );
+
+  const endRun = useCallback(
+    (id: string) => {
+      if (!(id in runsRef.current)) return;
+      const next = { ...runsRef.current };
+      delete next[id];
+      commitRuns(next);
+    },
+    [commitRuns],
+  );
+
+  const setRunView = useCallback(
+    (id: string, view: SessionView) => {
+      if (runsRef.current[id]) {
+        updateRun(id, (run) => ({ ...run, view }));
+      }
+      if (sessionRef.current?.id === id) applySession(view);
+    },
+    [applySession, updateRun],
+  );
+
+  const beginRun = useCallback(
+    (id: string, view: SessionView | null) => {
+      createRun(id, view);
+    },
+    [createRun],
+  );
+
   const setSessionError = useCallback(
     (message: string, sessionId?: string | null) => {
-      setError({
-        sessionId:
-          sessionId === undefined ? (sessionRef.current?.id ?? null) : sessionId,
-        message,
-      });
+      const key =
+        sessionId === undefined ? (sessionRef.current?.id ?? "") : (sessionId ?? "");
+      setErrors((previous) => ({ ...previous, [key]: message }));
     },
     [],
   );
 
-  const clearSessionError = useCallback((sessionId: string | null) => {
-    setError((prev) =>
-      prev && (prev.sessionId === null || prev.sessionId === sessionId)
-        ? null
-        : prev,
-    );
-  }, []);
-
-  // 登记一个运行中的会话：不触碰实时文本，供启动/可见性校准使用。
-  const adoptRun = useCallback((sessionId: string, view: SessionView | null) => {
-    runningSessionIdRef.current = sessionId;
-    lastRunSessionIdRef.current = sessionId;
-    if (view && view.id === sessionId) {
-      runSessionRef.current = view;
-    } else if (runSessionRef.current?.id !== sessionId) {
-      runSessionRef.current = null;
-    }
-    setRunningSessionId(sessionId);
-  }, []);
-
-  // 从本地发起新回合：登记运行会话并清空上一回合的实时状态。
-  const beginRun = useCallback(
-    (sessionId: string, view: SessionView | null) => {
-      adoptRun(sessionId, view);
-      setStreamingText("");
-      setStreamingReasoning("");
-      setLiveTools([]);
-    },
-    [adoptRun],
-  );
-
-  const endRun = useCallback((expectedId?: string | null) => {
-    if (
-      expectedId &&
-      runningSessionIdRef.current &&
-      runningSessionIdRef.current !== expectedId
-    ) {
-      return;
-    }
-    runningSessionIdRef.current = null;
-    setRunningSessionId(null);
-    setStreamingText("");
-    setStreamingReasoning("");
-    setLiveTools([]);
+  const clearSessionError = useCallback((sessionId: string) => {
+    setErrors((previous) => {
+      if (!(sessionId in previous)) return previous;
+      const next = { ...previous };
+      delete next[sessionId];
+      return next;
+    });
   }, []);
 
   const appendRunMessage = useCallback(
-    (message: Message) => {
-      const runId = runningSessionIdRef.current;
-      if (!runId) return;
-      const cached = runSessionRef.current;
-      if (cached && cached.id === runId) {
-        const next = { ...cached, messages: [...cached.messages, message] };
-        runSessionRef.current = next;
-        if (sessionRef.current?.id === runId) applySession(next);
-        return;
-      }
-      // 缓存尚未建立时，至少保证当前正在查看的运行会话不丢消息。
-      if (sessionRef.current?.id === runId) {
-        const next = {
-          ...sessionRef.current,
-          messages: [...sessionRef.current.messages, message],
-        };
-        runSessionRef.current = next;
-        applySession(next);
+    (id: string, message: Message) => {
+      const run = runsRef.current[id];
+      const base =
+        run?.view ?? (sessionRef.current?.id === id ? sessionRef.current : null);
+      if (!base) return;
+      const view = { ...base, messages: [...base.messages, message] };
+      if (run) updateRun(id, (current) => ({ ...current, view }));
+      if (sessionRef.current?.id === id) applySession(view);
+    },
+    [applySession, updateRun],
+  );
+
+  // 运行会话没有缓存视图时（如启动时已有后台运行）从落盘快照补齐，
+  // 之后的实时事件会继续叠加到该视图上。
+  const hydrateRun = useCallback(
+    async (id: string) => {
+      try {
+        const view = await api.getSession(id);
+        const run = runsRef.current[id];
+        if (!run || run.view) return;
+        setRunView(id, view);
+      } catch {
+        // 运行事件仍可继续填充，无法取到初始视图时保留空缓存。
       }
     },
-    [applySession],
+    [setRunView],
   );
 
   const refreshSessions = useCallback(async () => {
@@ -227,12 +249,11 @@ export function useAgent(): AgentController {
       const view = await api.getSession(id);
       // 快速切换会话时，旧的请求不能覆盖后选中的会话。
       if (requestId !== sessionRequestRef.current) return;
-      applySession(view);
-      if (runningSessionIdRef.current === id) {
-        runSessionRef.current = view;
-      }
+      const run = runsRef.current[id];
+      applySession(run?.view ?? view);
+      if (run && !run.view) updateRun(id, (current) => ({ ...current, view }));
     },
-    [applySession],
+    [applySession, updateRun],
   );
 
   const bootstrap = useCallback(async () => {
@@ -250,13 +271,18 @@ export function useAgent(): AgentController {
     const list = await api.listSessions();
     setSessions(list);
     const status = await api.getStatus();
-    if (status.running && status.session_id) {
-      await loadSession(status.session_id);
-      const view =
-        sessionRef.current?.id === status.session_id
-          ? sessionRef.current
-          : null;
-      adoptRun(status.session_id, view);
+    for (const id of status.sessions) {
+      if (!runsRef.current[id]) createRun(id, null);
+    }
+    if (status.sessions.length > 0) {
+      const id = status.sessions[0];
+      const view = await api.getSession(id);
+      const run = runsRef.current[id];
+      if (run && !run.view) updateRun(id, (current) => ({ ...current, view }));
+      applySession(runsRef.current[id]?.view ?? view);
+      for (const other of status.sessions.slice(1)) {
+        hydrateRun(other).catch(() => undefined);
+      }
       return;
     }
     if (list.length > 0) {
@@ -266,7 +292,7 @@ export function useAgent(): AgentController {
       applySession(view);
       setSessions(await api.listSessions());
     }
-  }, [adoptRun, applySession, loadSession]);
+  }, [applySession, createRun, hydrateRun, loadSession, updateRun]);
 
   useEffect(() => {
     if (initialized.current) return;
@@ -280,66 +306,75 @@ export function useAgent(): AgentController {
     listenAgentEvents((event) => {
       switch (event.type) {
         case "run_started": {
-          const sessionId = event.session_id;
-          if (runningSessionIdRef.current === sessionId) {
-            if (runSessionRef.current?.id !== sessionId) {
-              if (sessionRef.current?.id === sessionId) {
-                runSessionRef.current = sessionRef.current;
-              }
-            }
-          } else {
+          const id = event.session_id;
+          if (!runsRef.current[id]) {
             const viewed =
-              sessionRef.current?.id === sessionId ? sessionRef.current : null;
-            beginRun(sessionId, viewed);
-          }
-          if (runSessionRef.current?.id !== sessionId) {
-            api
-              .getSession(sessionId)
-              .then((view) => {
-                if (runningSessionIdRef.current !== sessionId) return;
-                if (runSessionRef.current?.id === view.id) return;
-                runSessionRef.current = view;
-                if (sessionRef.current?.id === view.id) applySession(view);
-              })
-              .catch(() => undefined);
+              sessionRef.current?.id === id ? sessionRef.current : null;
+            createRun(id, viewed);
+            if (!viewed) hydrateRun(id).catch(() => undefined);
+          } else if (!runsRef.current[id].view && sessionRef.current?.id === id) {
+            const viewed = sessionRef.current;
+            updateRun(id, (run) => ({ ...run, view: viewed }));
           }
           break;
         }
         case "user_message":
-          appendRunMessage(event.message);
+          appendRunMessage(event.session_id, event.message);
           break;
-        case "assistant_delta":
-          setStreamingText((text) => text + event.text);
+        case "assistant_delta": {
+          const id = event.session_id;
+          updateRun(id, (run) => ({
+            ...run,
+            streamingText: run.streamingText + event.text,
+          }));
           break;
-        case "reasoning_delta":
-          setStreamingReasoning((text) => text + event.text);
+        }
+        case "reasoning_delta": {
+          const id = event.session_id;
+          updateRun(id, (run) => ({
+            ...run,
+            streamingReasoning: run.streamingReasoning + event.text,
+          }));
           break;
-        case "assistant_message":
-          appendRunMessage(event.message);
-          setStreamingText("");
-          setStreamingReasoning("");
+        }
+        case "assistant_message": {
+          const id = event.session_id;
+          appendRunMessage(id, event.message);
+          updateRun(id, (run) => ({
+            ...run,
+            streamingText: "",
+            streamingReasoning: "",
+          }));
           break;
-        case "tool_started":
-          setLiveTools((prev) => [
-            ...prev.filter((tool) => tool.id !== event.id),
-            { id: event.id, name: event.name, args: event.args, running: true },
-          ]);
+        }
+        case "tool_started": {
+          const id = event.session_id;
+          updateRun(id, (run) => ({
+            ...run,
+            liveTools: [
+              ...run.liveTools.filter((tool) => tool.id !== event.id),
+              { id: event.id, name: event.name, args: event.args, running: true },
+            ],
+          }));
           break;
-        case "tool_output_delta":
-          setLiveTools((prev) =>
-            prev.map((tool) =>
+        }
+        case "tool_output_delta": {
+          const id = event.session_id;
+          updateRun(id, (run) => ({
+            ...run,
+            liveTools: run.liveTools.map((tool) =>
               tool.id === event.id && tool.running
-                ? {
-                    ...tool,
-                    output: appendLiveOutput(tool, event.text),
-                  }
+                ? { ...tool, output: appendLiveOutput(tool, event.text) }
                 : tool,
             ),
-          );
+          }));
           break;
-        case "tool_finished":
-          setLiveTools((prev) =>
-            prev.map((tool) =>
+        }
+        case "tool_finished": {
+          const id = event.session_id;
+          updateRun(id, (run) => ({
+            ...run,
+            liveTools: run.liveTools.map((tool) =>
               tool.id === event.id
                 ? {
                     ...tool,
@@ -349,40 +384,38 @@ export function useAgent(): AgentController {
                   }
                 : tool,
             ),
-          );
+          }));
           break;
+        }
         case "turn_finished": {
-          const view = event.session;
-          runSessionRef.current = view;
-          if (sessionRef.current?.id === view.id) applySession(view);
-          endRun(view.id);
-          refreshSessions().catch(() => undefined);
+          const id = event.session_id;
+          if (runsRef.current[id]) {
+            updateRun(id, (run) => ({
+              ...run,
+              view: event.session,
+              streamingText: "",
+              streamingReasoning: "",
+              liveTools: [],
+            }));
+          }
+          if (sessionRef.current?.id === id) applySession(event.session);
           break;
         }
         case "run_finished": {
-          const finishedId =
-            runSessionRef.current?.id ?? lastRunSessionIdRef.current ?? null;
+          const id = event.session_id;
+          endRun(id);
           if (event.error) {
-            setSessionError(event.error, finishedId);
+            setSessionError(event.error, id);
           } else if (event.canceled) {
             setNotice({ level: "info", message: "已停止本轮运行" });
           }
-          const sameRun =
-            runningSessionIdRef.current === null ||
-            runningSessionIdRef.current === finishedId;
-          endRun(finishedId);
-          if (sameRun) runSessionRef.current = null;
-          if (finishedId && sessionRef.current?.id === finishedId) {
+          refreshSessions().catch(() => undefined);
+          if (sessionRef.current?.id === id) {
             api
-              .getSession(finishedId)
+              .getSession(id)
               .then((view) => {
-                if (
-                  sameRun &&
-                  sessionRef.current?.id === finishedId &&
-                  runningSessionIdRef.current === null
-                ) {
-                  applySession(view);
-                }
+                if (runsRef.current[id]) return;
+                if (sessionRef.current?.id === id) applySession(view);
               })
               .catch(() => undefined);
           }
@@ -390,14 +423,9 @@ export function useAgent(): AgentController {
         }
         case "notice":
           setNotice({ level: event.level, message: event.message });
-          if (event.level === "error") {
-            setSessionError(
-              event.message,
-              runningSessionIdRef.current ?? lastRunSessionIdRef.current ?? null,
-            );
+          if (event.level === "error" && event.session_id) {
+            setSessionError(event.message, event.session_id);
           }
-          break;
-        case "usage":
           break;
         case "context_compacted":
           setNotice({
@@ -405,6 +433,7 @@ export function useAgent(): AgentController {
             message: `已压缩 ${event.removed_messages} 条历史消息`,
           });
           break;
+        case "usage":
         default:
           break;
       }
@@ -424,10 +453,12 @@ export function useAgent(): AgentController {
   }, [
     appendRunMessage,
     applySession,
-    beginRun,
+    createRun,
     endRun,
+    hydrateRun,
     refreshSessions,
     setSessionError,
+    updateRun,
   ]);
 
   useEffect(() => {
@@ -436,32 +467,38 @@ export function useAgent(): AgentController {
     return () => window.clearTimeout(timer);
   }, [notice]);
 
-  // Android 切回前台时校准运行状态：如果后台期间事件没有送达或运行已结束，
-  // 重新拉取会话并停止前台服务，避免界面卡在 busy 或通知残留。
+  // Android 切回前台时校准运行状态：后台期间事件可能丢失或运行已结束，
+  // 用后端的运行会话列表重建本地运行状态，避免界面卡在 busy 或通知残留。
   useEffect(() => {
     const onVisibilityChange = () => {
       if (document.visibilityState !== "visible") return;
       api
         .getStatus()
         .then((status) => {
-          if (status.running && status.session_id) {
-            const sessionId = status.session_id;
-            const viewed =
-              sessionRef.current?.id === sessionId ? sessionRef.current : null;
-            const cached =
-              runSessionRef.current?.id === sessionId
-                ? runSessionRef.current
-                : null;
-            adoptRun(sessionId, viewed ?? cached);
-            return;
+          const active = new Set(status.sessions);
+          let next = runsRef.current;
+          let changed = false;
+          for (const id of Object.keys(next)) {
+            if (!active.has(id)) {
+              if (!changed) {
+                next = { ...next };
+                changed = true;
+              }
+              delete next[id];
+            }
           }
-          endRun();
-          runSessionRef.current = null;
+          if (changed) commitRuns(next);
+          for (const id of status.sessions) {
+            if (!runsRef.current[id]) {
+              createRun(id, null);
+              hydrateRun(id).catch(() => undefined);
+            }
+          }
           const current = sessionRef.current;
-          if (current) {
+          if (current && !runsRef.current[current.id]) {
             loadSession(current.id).catch(() => undefined);
-            refreshSessions().catch(() => undefined);
           }
+          refreshSessions().catch(() => undefined);
         })
         .catch(() => undefined);
     };
@@ -469,66 +506,80 @@ export function useAgent(): AgentController {
     return () => {
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [adoptRun, endRun, loadSession, refreshSessions]);
+  }, [
+    commitRuns,
+    createRun,
+    hydrateRun,
+    loadSession,
+    refreshSessions,
+    updateRun,
+  ]);
 
-  const send = useCallback(async (text: string, files: File[] = []) => {
-    const trimmed = text.trim();
-    if (!trimmed && files.length === 0) return;
-    // 后端同一时刻只允许一个运行：查看其他会话时仍应能阅读和切换，但不能发送。
-    if (runningSessionIdRef.current) {
-      const message = "其他会话正在运行，请等待完成或先停止";
-      setNotice({ level: "warn", message });
-      throw new Error(message);
-    }
-    let target: SessionView | null = null;
-    try {
-      target = sessionRef.current;
+  const send = useCallback(
+    async (text: string, files: File[] = []) => {
+      const trimmed = text.trim();
+      if (!trimmed && files.length === 0) return;
+      let target = sessionRef.current;
       if (!target) {
-        target = await api.newSession();
-        sessionRequestRef.current += 1;
-        applySession(target);
+        try {
+          target = await api.newSession();
+          sessionRequestRef.current += 1;
+          applySession(target);
+          refreshSessions().catch(() => undefined);
+        } catch (err) {
+          setSessionError(errorMessage(err), null);
+          throw err;
+        }
+      }
+      if (runsRef.current[target.id]) {
+        const message = "当前会话正在运行，请等待完成或先停止";
+        setNotice({ level: "warn", message });
+        throw new Error(message);
       }
       clearSessionError(target.id);
       beginRun(target.id, target);
-      const attachments: Attachment[] = [];
-      for (const file of files) {
-        const { data, mime } = await readFileAsBase64(file);
-        attachments.push(
-          await api.saveAttachment(target.id, file.name, mime, data),
-        );
+      try {
+        const attachments: Attachment[] = [];
+        for (const file of files) {
+          const { data, mime } = await readFileAsBase64(file);
+          attachments.push(
+            await api.saveAttachment(target.id, file.name, mime, data),
+          );
+        }
+        await api.sendMessage(target.id, trimmed, attachments);
+      } catch (err) {
+        endRun(target.id);
+        setSessionError(errorMessage(err), target.id);
+        throw err;
       }
-      await api.sendMessage(target.id, trimmed, attachments);
-    } catch (err) {
-      if (target) endRun(target.id);
-      setSessionError(
-        errorMessage(err),
-        target?.id ?? sessionRef.current?.id ?? null,
-      );
-      throw err;
-    }
-  }, [
-    applySession,
-    beginRun,
-    clearSessionError,
-    endRun,
-    setSessionError,
-  ]);
+    },
+    [
+      applySession,
+      beginRun,
+      clearSessionError,
+      endRun,
+      refreshSessions,
+      setSessionError,
+    ],
+  );
 
   const stop = useCallback(async () => {
+    const current = sessionRef.current;
+    if (!current) return;
     try {
-      await api.cancelTurn();
+      await api.cancelTurn(current.id);
     } catch (err) {
-      setSessionError(errorMessage(err));
+      setSessionError(errorMessage(err), current.id);
     }
   }, [setSessionError]);
 
   const retry = useCallback(async () => {
     const current = sessionRef.current;
     if (!current) return;
-    if (runningSessionIdRef.current) {
+    if (runsRef.current[current.id]) {
       setNotice({
         level: "warn",
-        message: "其他会话正在运行，请等待完成或先停止",
+        message: "当前会话正在运行，请等待完成或先停止",
       });
       return;
     }
@@ -544,22 +595,16 @@ export function useAgent(): AgentController {
 
   const compact = useCallback(async () => {
     const current = sessionRef.current;
-    if (!current || runningSessionIdRef.current) return;
+    if (!current || runsRef.current[current.id]) return;
     try {
       clearSessionError(current.id);
       beginRun(current.id, current);
-      const compacted = await api.compactSession(current.id);
-      if (!compacted) {
-        setNotice({ level: "info", message: "消息太少，无需压缩" });
-      }
-      if (sessionRef.current?.id === current.id) {
-        await loadSession(current.id);
-      }
+      await api.compactSession(current.id);
     } catch (err) {
       endRun(current.id);
       setSessionError(errorMessage(err), current.id);
     }
-  }, [beginRun, clearSessionError, endRun, loadSession, setSessionError]);
+  }, [beginRun, clearSessionError, endRun, setSessionError]);
 
   const newSession = useCallback(async () => {
     try {
@@ -576,12 +621,12 @@ export function useAgent(): AgentController {
     async (workspace: string, environment: SessionEnvironment) => {
       const current = sessionRef.current;
       if (!current) return;
+      if (runsRef.current[current.id]) {
+        const message = "当前会话正在运行，请等待完成后再修改会话设置";
+        setSessionError(message, current.id);
+        throw new Error(message);
+      }
       try {
-        if (runningSessionIdRef.current) {
-          const message = "有会话正在运行，请等待完成或先停止";
-          setSessionError(message, current.id);
-          throw new Error(message);
-        }
         const view = await api.updateSessionSetup(
           current.id,
           workspace,
@@ -602,13 +647,11 @@ export function useAgent(): AgentController {
     async (id: string) => {
       if (sessionRef.current?.id === id) return;
       try {
-        if (
-          runningSessionIdRef.current === id &&
-          runSessionRef.current?.id === id
-        ) {
+        const cached = runsRef.current[id]?.view;
+        if (cached) {
           // 切回运行中的会话时直接用缓存视图，避免请求与实时事件互相覆盖。
           sessionRequestRef.current += 1;
-          applySession(runSessionRef.current);
+          applySession(cached);
         } else {
           await loadSession(id);
         }
@@ -621,7 +664,7 @@ export function useAgent(): AgentController {
 
   const deleteSession = useCallback(
     async (id: string) => {
-      if (runningSessionIdRef.current) return;
+      if (runsRef.current[id]) return;
       try {
         await api.deleteSession(id);
         const list = await api.listSessions();
@@ -672,8 +715,14 @@ export function useAgent(): AgentController {
   }, []);
 
   const clearError = useCallback(() => {
-    clearSessionError(sessionRef.current?.id ?? null);
-  }, [clearSessionError]);
+    const key = sessionRef.current?.id ?? "";
+    setErrors((previous) => {
+      const next = { ...previous };
+      delete next[key];
+      delete next[""];
+      return next;
+    });
+  }, []);
 
   return useMemo(
     () => ({
@@ -683,7 +732,7 @@ export function useAgent(): AgentController {
       session,
       busy,
       sessionBusy,
-      runningSessionId,
+      runningSessionIds,
       streamingText,
       streamingReasoning,
       liveTools,
@@ -712,7 +761,7 @@ export function useAgent(): AgentController {
       session,
       busy,
       sessionBusy,
-      runningSessionId,
+      runningSessionIds,
       streamingText,
       streamingReasoning,
       liveTools,

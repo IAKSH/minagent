@@ -21,8 +21,6 @@ pub enum PluginError {
     NotFound(String),
     #[error("ABI 错误: {0}")]
     Abi(String),
-    #[error("插件正忙")]
-    Busy,
     #[error("插件错误: {0}")]
     Tool(String),
     #[error("动态库错误: {0}")]
@@ -32,4 +30,3 @@ pub enum PluginError {
 }
 
 pub type Result<T> = std::result::Result<T, PluginError>;
-

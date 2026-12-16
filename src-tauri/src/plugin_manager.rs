@@ -67,7 +67,6 @@ struct PluginHooks {
     app: AppHandle,
     plugin_id: String,
     ui: Arc<Mutex<HashMap<String, PluginUiState>>>,
-    cancel: Arc<AtomicBool>,
 }
 
 impl HostHooks for PluginHooks {
@@ -97,10 +96,6 @@ impl HostHooks for PluginHooks {
             };
             emit_plugin_notice(&self.app, &self.plugin_id, level, &message);
         }
-    }
-
-    fn is_cancelled(&self) -> bool {
-        self.cancel.load(Ordering::SeqCst)
     }
 }
 
@@ -169,7 +164,6 @@ fn emit_plugin_status(app: &AppHandle, info: &PluginInfo) {
 pub struct PluginManager {
     app: AppHandle,
     paths: Paths,
-    plugin_cancel: Arc<AtomicBool>,
     plugins: Mutex<HashMap<String, LoadedPlugin>>,
     scan_errors: Mutex<Vec<PluginScanError>>,
     ui: Arc<Mutex<HashMap<String, PluginUiState>>>,
@@ -183,17 +177,12 @@ impl PluginManager {
         Self {
             app,
             paths,
-            plugin_cancel: Arc::new(AtomicBool::new(false)),
             plugins: Mutex::new(HashMap::new()),
             scan_errors: Mutex::new(Vec::new()),
             ui: Arc::new(Mutex::new(HashMap::new())),
             disabled: Mutex::new(disabled),
             timeout_cap_ms: config.agent.plugin_timeout_ms,
         }
-    }
-
-    pub fn cancel_flag(&self) -> Arc<AtomicBool> {
-        self.plugin_cancel.clone()
     }
 
     pub async fn load_all(self: &Arc<Self>) {
@@ -263,7 +252,6 @@ impl PluginManager {
             app: self.app.clone(),
             plugin_id: id.to_string(),
             ui: self.ui.clone(),
-            cancel: self.plugin_cancel.clone(),
         });
         let sentinel = dir.join(".loading");
         let native = if manifest.native.is_some() {
@@ -419,7 +407,6 @@ impl PluginManager {
                     parameters: tool.parameters.clone(),
                     plugin: native.clone(),
                     timeout_ms: plugin.manifest.timeout_ms.min(self.timeout_cap_ms.max(1000)),
-                    cancel: self.plugin_cancel.clone(),
                 }));
             }
         }
@@ -512,15 +499,17 @@ impl PluginManager {
                 .ok_or_else(|| format!("插件 {id} 没有原生实现"))?;
             (native, plugin.manifest.timeout_ms.min(self.timeout_cap_ms.max(1000)))
         };
-        self.plugin_cancel.store(false, Ordering::SeqCst);
+        let cancel = Arc::new(AtomicBool::new(false));
         let tool_name = tool.to_string();
-        let handle = tokio::task::spawn_blocking(move || plugin.invoke(&tool_name, &args));
+        let call_cancel = cancel.clone();
+        let handle =
+            tokio::task::spawn_blocking(move || plugin.invoke(&tool_name, &args, call_cancel));
         match tokio::time::timeout(Duration::from_millis(timeout_ms), handle).await {
             Ok(Ok(Ok(value))) => Ok(value),
             Ok(Ok(Err(error))) => Err(error.to_string()),
             Ok(Err(join)) => Err(format!("插件线程失败: {join}")),
             Err(_) => {
-                self.plugin_cancel.store(true, Ordering::SeqCst);
+                cancel.store(true, Ordering::SeqCst);
                 Err(format!("插件调用超时（{timeout_ms}ms）"))
             }
         }
@@ -554,7 +543,6 @@ struct NativePluginTool {
     parameters: Value,
     plugin: Arc<NativePlugin>,
     timeout_ms: u64,
-    cancel: Arc<AtomicBool>,
 }
 
 #[async_trait]
@@ -571,13 +559,14 @@ impl Tool for NativePluginTool {
         if ctx.cancel.is_cancelled() {
             return ToolOutput::err("插件调用已取消");
         }
-        self.cancel.store(false, Ordering::SeqCst);
+        let cancel = Arc::new(AtomicBool::new(false));
         let plugin = self.plugin.clone();
         let tool = self.tool_name.clone();
-        let handle = tokio::task::spawn_blocking(move || plugin.invoke(&tool, &args));
+        let call_cancel = cancel.clone();
+        let handle = tokio::task::spawn_blocking(move || plugin.invoke(&tool, &args, call_cancel));
         let result = tokio::select! {
             _ = ctx.cancel.cancelled() => {
-                self.cancel.store(true, Ordering::SeqCst);
+                cancel.store(true, Ordering::SeqCst);
                 return ToolOutput::err("插件调用已取消");
             }
             result = tokio::time::timeout(Duration::from_millis(self.timeout_ms), handle) => result,
@@ -587,7 +576,7 @@ impl Tool for NativePluginTool {
             Ok(Ok(Err(error))) => ToolOutput::err(format!("插件 {}: {error}", self.plugin_id)),
             Ok(Err(join)) => ToolOutput::err(format!("插件线程失败: {join}")),
             Err(_) => {
-                self.cancel.store(true, Ordering::SeqCst);
+                cancel.store(true, Ordering::SeqCst);
                 ToolOutput::err(format!("插件调用超时（{}ms）", self.timeout_ms))
             }
         }
@@ -600,4 +589,3 @@ fn value_to_content(value: Value) -> String {
         other => serde_json::to_string_pretty(&other).unwrap_or_else(|_| other.to_string()),
     }
 }
-

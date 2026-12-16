@@ -1,4 +1,3 @@
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use minagent_plugin_host::{
@@ -8,7 +7,6 @@ use minagent_plugin_host::{
 struct TestHooks {
     logs: Mutex<Vec<String>>,
     updates: Mutex<Vec<UiUpdate>>,
-    cancelled: AtomicBool,
 }
 
 impl Default for TestHooks {
@@ -16,7 +14,6 @@ impl Default for TestHooks {
         Self {
             logs: Mutex::new(Vec::new()),
             updates: Mutex::new(Vec::new()),
-            cancelled: AtomicBool::new(false),
         }
     }
 }
@@ -28,10 +25,6 @@ impl HostHooks for TestHooks {
 
     fn ui(&self, update: UiUpdate) {
         self.updates.lock().unwrap().push(update);
-    }
-
-    fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::SeqCst)
     }
 }
 
@@ -66,18 +59,29 @@ fn loads_example_plugin() {
     );
 
     let info_result = plugin
-        .invoke("system_info", &serde_json::json!({}))
+        .invoke(
+            "system_info",
+            &serde_json::json!({}),
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        )
         .expect("system_info");
     assert!(info_result.get("stdout").is_some());
 
     let benchmark = plugin
-        .invoke("benchmark", &serde_json::json!({"rounds": 1}))
+        .invoke(
+            "benchmark",
+            &serde_json::json!({"rounds": 1}),
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        )
         .expect("benchmark");
     assert_eq!(benchmark["rounds"], 1);
 
     assert!(plugin
-        .invoke("missing_tool", &serde_json::json!({}))
+        .invoke(
+            "missing_tool",
+            &serde_json::json!({}),
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        )
         .is_err());
     assert!(!hooks.logs.lock().unwrap().is_empty() || !hooks.updates.lock().unwrap().is_empty());
 }
-

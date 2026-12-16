@@ -174,8 +174,8 @@ export interface AppInfo {
 }
 
 export interface RunStatus {
-  running: boolean;
-  session_id: string | null;
+  /** 正在运行的会话 ID 列表。 */
+  sessions: string[];
 }
 
 export type SkillSource =
@@ -300,25 +300,60 @@ export interface McpServerInfo extends McpServerConfig {
 
 export type AgentEvent =
   | { type: "run_started"; session_id: string }
-  | { type: "user_message"; message: Message }
-  | { type: "assistant_delta"; text: string }
-  | { type: "reasoning_delta"; text: string }
-  | { type: "assistant_message"; message: Message }
-  | { type: "tool_started"; id: string; name: string; args: unknown }
-  | { type: "tool_output_delta"; id: string; stream: ToolStream; text: string }
+  | { type: "user_message"; session_id: string; message: Message }
+  | { type: "assistant_delta"; session_id: string; text: string }
+  | { type: "reasoning_delta"; session_id: string; text: string }
+  | { type: "assistant_message"; session_id: string; message: Message }
+  | {
+      type: "tool_started";
+      session_id: string;
+      id: string;
+      name: string;
+      args: unknown;
+    }
+  | {
+      type: "tool_output_delta";
+      session_id: string;
+      id: string;
+      stream: ToolStream;
+      text: string;
+    }
   | {
       type: "tool_finished";
+      session_id: string;
       id: string;
       name: string;
       ok: boolean;
       output: string;
       duration_ms: number;
     }
-  | { type: "context_compacted"; removed_messages: number; summary_chars: number }
-  | { type: "usage"; prompt_tokens: number; completion_tokens: number; total_tokens: number }
-  | { type: "notice"; level: "info" | "warn" | "error"; message: string }
-  | { type: "turn_finished"; session: SessionView }
-  | { type: "run_finished"; ok: boolean; canceled: boolean; error?: string | null }
+  | {
+      type: "context_compacted";
+      session_id: string;
+      removed_messages: number;
+      summary_chars: number;
+    }
+  | {
+      type: "usage";
+      session_id: string;
+      prompt_tokens: number;
+      completion_tokens: number;
+      total_tokens: number;
+    }
+  | {
+      type: "notice";
+      session_id?: string;
+      level: "info" | "warn" | "error";
+      message: string;
+    }
+  | { type: "turn_finished"; session_id: string; session: SessionView }
+  | {
+      type: "run_finished";
+      session_id: string;
+      ok: boolean;
+      canceled: boolean;
+      error?: string | null;
+    }
   | { type: "plugin_ui_changed"; plugin_id: string; state: PluginUiState }
   | { type: "plugin_status_changed"; plugin_id: string; status: PluginStatus; error?: string | null }
   | { type: "plugin_notice"; plugin_id: string; level: string; message: string }

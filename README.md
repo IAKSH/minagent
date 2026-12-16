@@ -6,6 +6,7 @@
 
 - **OpenAI 兼容 API**：Chat Completions + SSE 流式输出，支持 `base_url`、`extra_body`、`reasoning_effort`。
 - **Agent 循环**：多轮工具调用、可取消、可重试、逐 checkpoint 落盘；重试保留已完成的工具结果，网络中断留下的部分回复会续写而不是重跑整轮。
+- **多会话并行**：不同会话可以同时运行，各自独立流式输出、实时工具输出与停止；同一会话同一时刻只允许一个运行回合，运行期间可切换查看其他会话或新建会话并选择工作区。插件、MCP 与 PRoot 环境管理等全局操作仍要求所有会话空闲。
 - **工具**：`run_command`（Linux/Android `sh -c`，Windows `cmd /C`；Android PRoot 会话在 Linux 用户态 `/bin/sh` 中执行）、`read_file`、`write_file`、`list_dir`、`load_skill`、`web_search`、`web_fetch`。
 - **会话工作区**：所有平台新建会话时可指定工作区（桌面端支持目录选择器，路径不存在会创建）；默认沿用设置页的默认工作区。发送首条消息后工作区固定，旧会话保留自己的路径。
 - **Android Linux 环境（可选 PRoot）**：仅 Android arm64。在设置页安装 Debian 13 或 Alpine 3.22 rootfs 后，可为某个会话选择 PRoot 环境；`run_command` 进入 Linux 用户态，工作区以相同绝对路径挂载，文件/附件/媒体仍走宿主路径。PRoot 只提供兼容层，不是沙盒；第一版 MCP、插件和文件工具不进入 PRoot。需联网下载 rootfs，详见 [docs/android-proot.md](docs/android-proot.md)。
@@ -56,16 +57,25 @@
 - 系统提示里有「媒体展示」规则，教模型优先用 `![说明](路径或URL)`；本地媒体必须是真实存在且扩展名受支持的文件，远程图片在 Android release 下应使用 `https://`；
 - 本地视频依赖 WebView 的解码能力：Linux 需要系统安装 GStreamer 解码插件（如 `gstreamer1-plugins-bad-free` / `gstreamer1-plugins-good`），Android/iOS/Windows 使用系统内置解码器；无法播放时会降级为文件提示。
 
-## 快速开始
+## 构建与运行
 
 ### 通用
 
 ```bash
 pnpm install
 pnpm build           # 类型检查 + 前端构建
-pnpm tauri dev       # 开发运行（需要系统依赖）
-pnpm tauri build     # 打包
+pnpm tauri dev       # 开发运行（需要 GTK/WebKit 等系统依赖）
 ```
+
+`pnpm tauri build` 会先自动执行 `pnpm build`。三平台构建命令与产物：
+
+| 平台 | 构建命令 | 产物 |
+| --- | --- | --- |
+| Linux x86_64 | `bash scripts/package-linux.sh` | `dist-artifacts/minagent-linux-x86_64.tar.gz` |
+| Windows x86_64 | Windows 上 `pnpm tauri build --bundles nsis --no-sign`；或 Linux 上 `pnpm tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc --bundles nsis --no-sign` | `dist-artifacts/minagent-windows-x86_64-setup.exe`、`dist-artifacts/minagent-windows-x86_64-portable.zip`（整理步骤见 Windows 一节） |
+| Android debug APK | `bash scripts/android-build.sh` | `dist-artifacts/minagent-android-debug.apk` |
+
+> 当前工作区已准备一套便携工具链（均被 `.gitignore` 忽略）：Linux 的 GTK/WebKit 开发头与库在 `tools/sysroot`；Android SDK/NDK/JDK 与 Rust 工具链在 `tools/`；Windows 交叉编译的 `cargo-xwin` 在 `.cargo-home/bin`，MSVC CRT/SDK 缓存在 `.cache/xwin`，NSIS 工具在 `.cache/win-tools`。换机器时按下面各节的前置依赖安装。
 
 ### Linux（Fedora）
 
@@ -79,6 +89,15 @@ pnpm tauri dev
 ```
 
 Debian/Ubuntu 对应包：`libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev`。
+
+构建 Linux x86_64 测试包（需要 GTK/WebKit 开发包；仓库的 `tools/sysroot` 存在时脚本会自动使用）：
+
+```bash
+bash scripts/package-linux.sh
+# 产物：dist-artifacts/minagent-linux-x86_64.tar.gz
+```
+
+脚本执行 `pnpm tauri build --no-bundle`，把 `target/release/minagent`、`packaging/linux/run.sh` 与 README 打进 tarball。
 
 ### 预编译 Linux 测试包
 
@@ -96,26 +115,76 @@ cd minagent-linux-x86_64
 
 该截图来自无桌面的容器：在 Xvfb + 软件渲染下实际启动并渲染，验证的是 UI 与启动链路；真实桌面上的 WebKit 行为仍需你本机验收。
 
-从源码重新打包（需要 GTK/WebKit 开发包，或本仓库的 `tools/sysroot`）：
-
-```bash
-bash scripts/package-linux.sh
-```
-
 ### Windows
 
-需要 Visual Studio Build Tools（C++ 桌面开发）、WebView2 运行时（Windows 10/11 通常自带）和 Rust MSVC 工具链：
+#### Windows 原生构建
+
+需要 Visual Studio Build Tools（C++ 桌面开发）、Rust MSVC 工具链、Node/pnpm 与 WebView2 Runtime（Windows 10/11 通常自带）：
 
 ```powershell
 pnpm install
-pnpm tauri dev
+pnpm tauri build --bundles nsis --no-sign
+# 产物：
+# target/release/minagent.exe
+# target/release/bundle/nsis/MinAgent_0.1.0_x64-setup.exe
 ```
+
+#### 从 Linux 交叉编译（可选）
+
+当前工作区已具备 cargo-xwin 与 MSVC 缓存，直接使用仓库工具链：
+
+```bash
+export RUSTUP_HOME="$PWD/tools/rustup"
+export CARGO_HOME="$PWD/.cargo-home"
+export PATH="$PWD/.cargo-home/bin:$PWD/tools/cargo/bin:$PATH"
+export XWIN_CACHE_DIR="$PWD/.cache/xwin"
+
+pnpm install
+pnpm tauri build \
+  --runner cargo-xwin \
+  --target x86_64-pc-windows-msvc \
+  --bundles nsis \
+  --no-sign
+```
+
+前置依赖：Rust target `x86_64-pc-windows-msvc`（`rustup target add x86_64-pc-windows-msvc`）、`cargo-xwin`（`cargo install --locked cargo-xwin`）、LLVM 的 `clang-cl`/`lld-link`/`llvm-lib`/`llvm-rc`/`llvm-mt` 与 `makensis`（NSIS）。`XWIN_CACHE_DIR` 为空时，`cargo-xwin` 会联网下载 MSVC CRT 与 Windows SDK 到该目录，后续复用缓存。`--no-sign` 跳过签名，Windows 可能显示 SmartScreen 提示；正式发布需配置代码签名。
+
+交叉编译产物：
+
+```
+target/x86_64-pc-windows-msvc/release/minagent.exe
+target/x86_64-pc-windows-msvc/release/bundle/nsis/MinAgent_0.1.0_x64-setup.exe
+```
+
+整理到 `dist-artifacts/`（NSIS 安装包 + 便携 zip）：
+
+```bash
+mkdir -p dist-artifacts/minagent-windows-x86_64
+cp target/x86_64-pc-windows-msvc/release/minagent.exe dist-artifacts/minagent-windows-x86_64/
+cp packaging/windows/README-windows.md dist-artifacts/minagent-windows-x86_64/README.md
+cp target/x86_64-pc-windows-msvc/release/bundle/nsis/MinAgent_0.1.0_x64-setup.exe \
+  dist-artifacts/minagent-windows-x86_64-setup.exe
+(cd dist-artifacts && zip -qr minagent-windows-x86_64-portable.zip minagent-windows-x86_64)
+```
+
+便携版运行 `minagent.exe` 即可，需要 Windows 10/11 x64 与 WebView2 Runtime；Android PRoot 不支持 Windows，shell 工具使用 `cmd /C`。
 
 ### Android
 
 前置：JDK 17+（Gradle 9.9.2 可运行 Java ≤26）、Android SDK Platform 37.0、Build-Tools 37.0.0、NDK `29.0.13846066`、`rustup` 与 Android targets。Tauri 2.13.1 模板使用 Gradle 9.9.2 / AGP 9.5.2 / compileSdk 37。注意 SDK 包名是 `platforms;android-37.0`，而 `compileSdk = 37` 查找 `platforms/android-37`，需要建软链接（见下）。
 
 `scripts/prepare-proot-android.sh` 还需要 `curl`、`sha256sum`、`ar`、`xz`；如果主机没有 `patchelf`，在 Linux x86_64 上会自动下载固定版本。PRoot 运行时只支持 Android arm64。
+
+当前工作区已备好 `tools/jdk`、`tools/android-sdk`（platform 37、build-tools 37.0.0、NDK `29.0.13846066`）、`tools/cargo`/`tools/rustup`（含四个 Android target）和生成的 `src-tauri/gen/android`，直接执行：
+
+```bash
+bash scripts/android-build.sh
+# 产物：dist-artifacts/minagent-android-debug.apk
+```
+
+脚本会：缺少 `src-tauri/gen/android` 时先执行 `CI=true pnpm tauri android init`；运行 `scripts/patch-android.sh` 写入 `MainActivity.kt`、`RunForegroundService.kt`、AndroidManifest 权限与 `useLegacyPackaging = true`；运行 `scripts/prepare-proot-android.sh` 准备 arm64 的 PRoot/loader/libtalloc/libandroid-shmem；用 `scripts/android-env.sh` 导出本地 `JAVA_HOME`、`ANDROID_HOME`、`NDK_HOME`、`RUSTUP_HOME`、`CARGO_HOME`、`GRADLE_USER_HOME`；最后执行 `CI=true pnpm tauri android build --debug --apk` 并复制 APK。原始 APK 位于 `src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk`。
+
+使用自己的 SDK/JDK 时，先导出变量再运行脚本（脚本优先使用外部 `ANDROID_HOME`/`JAVA_HOME`，未设置 `NDK_HOME` 时自动取 `$ANDROID_HOME/ndk/` 下的版本）：
 
 ```bash
 # Android targets
@@ -134,9 +203,11 @@ CI=true pnpm tauri android init
 bash scripts/android-build.sh
 ```
 
-产物在 `src-tauri/gen/android/app/build/outputs/apk/`。`scripts/android-build.sh` 会先调用 `scripts/patch-android.sh` 给生成工程打补丁：写入 `MainActivity.kt`、`RunForegroundService.kt`、修改 `AndroidManifest.xml`，并让 Gradle 使用 `useLegacyPackaging = true`；随后调用 `scripts/prepare-proot-android.sh`，下载并校验固定版本的 Termux PRoot、loader、libtalloc 和 libandroid-shmem，复制到 `jniLibs/arm64-v8a/`。PRoot 必须位于 APK 的原生库目录才能在 targetSdk 37 上被 `exec`，`PROOT_LOADER` 由 `nativeLibraryDir` 推导。Tauri 默认 edge-to-edge，而 Android WebView 140 之前不提供可靠的 `env(safe-area-inset-*)`，所以由原生层按 WindowInsets 留出状态栏、导航栏、刘海和输入法空间，并用 `MinAgentNative` JS 桥同步应用内主题；同时通过 `setRunActive` 在模型回合开始时启动 `dataSync` 前台服务并持有 `PARTIAL_WAKE_LOCK`，回合结束后停止，避免切后台或锁屏时连接被挂起。**如果你手动跑 `pnpm tauri android build`，请先执行 `bash scripts/patch-android.sh` 和 `bash scripts/prepare-proot-android.sh`**，否则顶部会和状态栏重叠、没有后台保活，也会缺少 PRoot 运行时。本仓库的 `scripts/android-env.sh` 可导出本地工具链变量，`scripts/build-plugin-android.sh` 可交叉编译示例插件。
+产物在 `src-tauri/gen/android/app/build/outputs/apk/`。补丁的作用：`scripts/patch-android.sh` 写入 `MainActivity.kt`、`RunForegroundService.kt`、修改 `AndroidManifest.xml` 并让 Gradle 使用 `useLegacyPackaging = true`；`scripts/prepare-proot-android.sh` 下载并校验固定版本的 Termux PRoot、loader、libtalloc 和 libandroid-shmem，复制到 `jniLibs/arm64-v8a/`（PRoot 必须位于 APK 原生库目录才能在 targetSdk 37 上被 `exec`）。Tauri 默认 edge-to-edge，而 Android WebView 140 之前不提供可靠的 `env(safe-area-inset-*)`，所以由原生层按 WindowInsets 留出状态栏、导航栏、刘海和输入法空间，并通过 `MinAgentNative` JS 桥同步应用内主题；`RunForegroundService` 在模型回合开始时持有 `PARTIAL_WAKE_LOCK`，回合结束后停止，避免切后台/锁屏时连接被挂起。**如果你手动跑 `pnpm tauri android build`，请先执行 `bash scripts/patch-android.sh` 和 `bash scripts/prepare-proot-android.sh`**，否则顶部会和状态栏重叠、没有后台保活，也会缺少 PRoot 运行时。`scripts/android-env.sh` 可单独 source 导出本地工具链变量，`scripts/build-plugin-android.sh` 可交叉编译示例插件。
 
 PRoot 的构建与限制详见 [docs/android-proot.md](docs/android-proot.md)。当前 APK 已在本地工具链构建，但 PRoot 在真机上的运行（`apt`、Python、编译、取消/超时等）仍需在目标 Android 设备上验收。
+
+#### 首次搭建 Android 本地工具链（无 root）
 
 Fedora 44 官方源只有 `java-25-openjdk-devel`、`rustup`、`android-tools`，**没有** Android SDK/NDK，需要从 Google 下载（`commandlinetools-linux-*_latest.zip` + `sdkmanager` 安装上面的版本）。
 

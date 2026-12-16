@@ -1,17 +1,16 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use base64::Engine as _;
 
 use serde::Serialize;
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Manager, State};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use minagent_core::agent::{Agent, TurnInput, TurnSink};
+use minagent_core::agent::{Agent, RunOutcome, TurnInput, TurnSink};
 use minagent_core::attachment::{Attachment, MAX_ATTACHMENTS_PER_MESSAGE, MAX_ATTACHMENT_BYTES};
 use minagent_core::config::{validate_mcp_server, Config, McpServerConfig, WebConfig};
 use minagent_core::llm::openai::OpenAiClient;
@@ -26,7 +25,7 @@ use crate::events;
 use crate::mcp_manager::{McpManager, McpServerInfo};
 use crate::paths::Paths;
 use crate::plugin_manager::{PluginInfo, PluginManager, PluginUiState};
-use crate::state::{AppState, RunHandle};
+use crate::state::AppState;
 
 #[derive(Debug, Serialize)]
 pub struct ApiError {
@@ -95,8 +94,7 @@ pub struct ProotStatus {
 
 #[derive(Serialize)]
 pub struct RunStatus {
-    running: bool,
-    session_id: Option<String>,
+    sessions: Vec<String>,
 }
 
 fn parse_uuid(value: &str) -> ApiResult<Uuid> {
@@ -112,7 +110,7 @@ fn config_of(state: &AppState) -> Config {
 }
 
 pub(crate) fn ensure_idle(state: &AppState) -> ApiResult<()> {
-    if let Some(session_id) = state.running_session() {
+    if let Some(session_id) = state.runs.any() {
         return Err(ApiError::busy(session_id));
     }
     Ok(())
@@ -348,31 +346,38 @@ fn view_for(
     Ok(agent.session_view(session))
 }
 
-fn begin_run(app: &AppHandle, session_id: Uuid) -> ApiResult<CancellationToken> {
-    let state = app.state::<AppState>();
-    state.sessions.load(session_id)?;
-    let mut run = state
-        .run
-        .lock()
-        .map_err(|_| ApiError::new("state", "运行锁已中毒"))?;
-    if let Some(handle) = run.as_ref() {
-        return Err(ApiError::busy(handle.session_id));
-    }
-    let cancel = CancellationToken::new();
-    let plugin_cancel = state.plugins.cancel_flag();
-    plugin_cancel.store(false, Ordering::SeqCst);
-    *run = Some(RunHandle {
-        session_id,
-        cancel: cancel.clone(),
-        plugin_cancel,
-    });
-    Ok(cancel)
+/// 一次运行在注册表中的租约；Drop 时移除，保证错误/取消/提前返回都清理。
+struct RunSlot {
+    app: AppHandle,
+    session_id: Uuid,
+    cancel: CancellationToken,
 }
 
-fn clear_run(app: &AppHandle) {
-    if let Ok(mut run) = app.state::<AppState>().run.lock() {
-        *run = None;
+impl Drop for RunSlot {
+    fn drop(&mut self) {
+        self.app.state::<AppState>().runs.finish(self.session_id);
     }
+}
+
+enum RunInput {
+    Turn(TurnInput),
+    Compact,
+}
+
+fn begin_run(app: &AppHandle, session_id: Uuid) -> ApiResult<RunSlot> {
+    let state = app.state::<AppState>();
+    let Some(cancel) = state.runs.try_start(session_id) else {
+        return Err(ApiError::busy(session_id));
+    };
+    if let Err(error) = state.sessions.load(session_id) {
+        state.runs.finish(session_id);
+        return Err(error.into());
+    }
+    Ok(RunSlot {
+        app: app.clone(),
+        session_id,
+        cancel,
+    })
 }
 
 struct PreparedRun {
@@ -400,77 +405,80 @@ fn prepare_run(app: &AppHandle) -> ApiResult<PreparedRun> {
 }
 
 async fn execute_run(
-    app: AppHandle,
+    app: &AppHandle,
     session_id: Uuid,
-    input: TurnInput,
+    input: RunInput,
     cancel: CancellationToken,
-) -> ApiResult<()> {
+) -> ApiResult<RunOutcome> {
     let PreparedRun {
         config,
         sessions,
         skills,
         tools,
         runtime,
-    } = prepare_run(&app)?;
+    } = prepare_run(app)?;
     let agent = make_agent(config, &skills, tools, Some(runtime))?;
     let mut session = sessions.load(session_id)?;
     let mut sink = {
         let app_emit = app.clone();
         let save_sessions = sessions.clone();
         TurnSink::new(
-            move |event| events::emit(&app_emit, &event),
+            move |event| events::emit_session(&app_emit, session_id, &event),
             move |session| {
                 let _ = save_sessions.save(session);
             },
         )
     };
-    let outcome = agent
-        .run_turn(&mut session, input, &mut sink, cancel)
-        .await?;
+    let (outcome, compacted) = match input {
+        RunInput::Turn(input) => (
+            agent
+                .run_turn(&mut session, input, &mut sink, cancel)
+                .await?,
+            false,
+        ),
+        RunInput::Compact => {
+            agent.compact(&mut session, true, &mut sink, cancel).await?;
+            (RunOutcome::default(), true)
+        }
+    };
     sessions.save(&session)?;
-    events::emit_value(
-        &app,
-        json!({
-            "type": "run_finished",
-            "ok": !outcome.canceled,
-            "canceled": outcome.canceled,
-            "error": Value::Null,
-        }),
-    );
-    Ok(())
+    if compacted {
+        events::emit_session(
+            app,
+            session_id,
+            &json!({ "type": "turn_finished", "session": agent.session_view(&session) }),
+        );
+    }
+    Ok(outcome)
 }
 
-async fn compact_run(
+fn spawn_run(
     app: AppHandle,
     session_id: Uuid,
-    cancel: CancellationToken,
-) -> ApiResult<bool> {
-    let PreparedRun {
-        config,
-        sessions,
-        skills,
-        tools,
-        runtime,
-    } = prepare_run(&app)?;
-    let agent = make_agent(config, &skills, tools, Some(runtime))?;
-    let mut session = sessions.load(session_id)?;
-    let mut sink = {
-        let app_emit = app.clone();
-        let save_sessions = sessions.clone();
-        TurnSink::new(
-            move |event| events::emit(&app_emit, &event),
-            move |session| {
-                let _ = save_sessions.save(session);
-            },
-        )
-    };
-    let compacted = agent.compact(&mut session, true, &mut sink, cancel).await?;
-    sessions.save(&session)?;
-    events::emit_value(
-        &app,
-        json!({ "type": "turn_finished", "session": agent.session_view(&session) }),
-    );
-    Ok(compacted)
+    input: RunInput,
+    slot: RunSlot,
+) {
+    tauri::async_runtime::spawn(async move {
+        let cancel = slot.cancel.clone();
+        let result = execute_run(&app, session_id, input, cancel).await;
+        // 先释放运行租约，再通知前端结束，避免紧接着发送新消息时命中 busy。
+        drop(slot);
+        let (ok, canceled, error) = match result {
+            Ok(outcome) => (!outcome.canceled, outcome.canceled, None),
+            Err(error) if error.code == "canceled" => (false, true, None),
+            Err(error) => (false, false, Some(error.message)),
+        };
+        events::emit_session(
+            &app,
+            session_id,
+            &json!({
+                "type": "run_finished",
+                "ok": ok,
+                "canceled": canceled,
+                "error": error,
+            }),
+        );
+    });
 }
 
 #[tauri::command]
@@ -704,8 +712,13 @@ pub fn update_session_setup(
     workspace: Option<String>,
     environment: SessionEnvironment,
 ) -> ApiResult<SessionView> {
-    ensure_idle(&state)?;
     let id = parse_uuid(&session_id)?;
+    validate_session_environment(&state, &environment)?;
+    let workspace = resolve_workspace(&state, workspace.as_deref(), true)?;
+    let runs = state
+        .runs
+        .lock_idle(id)
+        .map_err(|_| ApiError::busy(id))?;
     let mut session = state.sessions.load(id)?;
     if !session.messages.is_empty() {
         return Err(ApiError::new(
@@ -713,12 +726,11 @@ pub fn update_session_setup(
             "会话已经开始，不能修改工作区或运行环境",
         ));
     }
-    validate_session_environment(&state, &environment)?;
-    let workspace = resolve_workspace(&state, workspace.as_deref(), true)?;
     session.workspace = workspace;
     session.environment = environment;
     session.touch();
     state.sessions.save(&session)?;
+    drop(runs);
     let config = config_of(&state);
     let skills = build_skills(&state.paths, &config, &state.plugins)?;
     view_for(&config, &skills, &state.plugins, &state.mcp, &session)
@@ -731,6 +743,10 @@ pub fn rename_session(
     title: String,
 ) -> ApiResult<()> {
     let id = parse_uuid(&session_id)?;
+    let _runs = state
+        .runs
+        .lock_idle(id)
+        .map_err(|_| ApiError::busy(id))?;
     let mut session = state.sessions.load(id)?;
     let title = title.trim();
     session.title = if title.is_empty() {
@@ -745,17 +761,17 @@ pub fn rename_session(
 #[tauri::command]
 pub fn delete_session(state: State<'_, AppState>, session_id: String) -> ApiResult<()> {
     let id = parse_uuid(&session_id)?;
-    ensure_idle(&state)?;
+    let _runs = state
+        .runs
+        .lock_idle(id)
+        .map_err(|_| ApiError::busy(id))?;
     state.sessions.delete(id).map_err(ApiError::from)
 }
 
 #[tauri::command]
 pub fn get_status(state: State<'_, AppState>) -> RunStatus {
-    let session_id = state.running_session();
-    RunStatus {
-        running: session_id.is_some(),
-        session_id: session_id.map(|id| id.to_string()),
-    }
+    let sessions = state.runs.active().into_iter().map(|id| id.to_string()).collect();
+    RunStatus { sessions }
 }
 
 /// 保存用户上传的附件（base64 传输），返回保存后的路径与元数据。
@@ -824,15 +840,9 @@ pub async fn send_message(
         let state = app.state::<AppState>();
         config_of(&state).validate_for_request()?;
     }
-    let cancel = begin_run(&app, id)?;
     let input = TurnInput::message_with_attachments(text, attachments);
-    let app_for_task = app.clone();
-    tauri::async_runtime::spawn(async move {
-        if let Err(error) = execute_run(app_for_task.clone(), id, input, cancel).await {
-            emit_run_error(&app_for_task, &error);
-        }
-        clear_run(&app_for_task);
-    });
+    let slot = begin_run(&app, id)?;
+    spawn_run(app, id, RunInput::Turn(input), slot);
     Ok(())
 }
 
@@ -843,60 +853,33 @@ pub async fn retry_turn(app: AppHandle, session_id: String) -> ApiResult<()> {
         let state = app.state::<AppState>();
         config_of(&state).validate_for_request()?;
     }
-    let cancel = begin_run(&app, id)?;
-    let app_for_task = app.clone();
-    tauri::async_runtime::spawn(async move {
-        if let Err(error) = execute_run(app_for_task.clone(), id, TurnInput::retry(), cancel).await
-        {
-            emit_run_error(&app_for_task, &error);
-        }
-        clear_run(&app_for_task);
-    });
+    let slot = begin_run(&app, id)?;
+    spawn_run(app, id, RunInput::Turn(TurnInput::retry()), slot);
     Ok(())
 }
 
-fn emit_run_error(app: &AppHandle, error: &ApiError) {
-    let _ = app.emit(
-        events::CHANNEL,
-        json!({ "type": "notice", "level": "error", "message": error.message }),
-    );
-    let _ = app.emit(
-        events::CHANNEL,
-        json!({
-            "type": "run_finished",
-            "ok": false,
-            "canceled": error.code == "canceled",
-            "error": error.message,
-        }),
-    );
-}
-
 #[tauri::command]
-pub async fn cancel_turn(app: AppHandle) -> ApiResult<()> {
+pub async fn cancel_turn(app: AppHandle, session_id: String) -> ApiResult<()> {
+    let id = parse_uuid(&session_id)?;
     let state = app.state::<AppState>();
-    let run = state
-        .run
-        .lock()
-        .map_err(|_| ApiError::new("state", "运行锁已中毒"))?;
-    let Some(handle) = run.as_ref() else {
-        return Err(ApiError::new("not_running", "当前没有运行中的会话"));
-    };
-    handle.cancel.cancel();
-    handle.plugin_cancel.store(true, Ordering::SeqCst);
+    let cancel = state
+        .runs
+        .cancel_token(id)
+        .ok_or_else(|| ApiError::new("not_running", "当前会话没有运行中的回合"))?;
+    cancel.cancel();
     Ok(())
 }
 
 #[tauri::command]
-pub async fn compact_session(app: AppHandle, session_id: String) -> ApiResult<bool> {
+pub async fn compact_session(app: AppHandle, session_id: String) -> ApiResult<()> {
     let id = parse_uuid(&session_id)?;
     {
         let state = app.state::<AppState>();
         config_of(&state).validate_for_request()?;
     }
-    let cancel = begin_run(&app, id)?;
-    let result = compact_run(app.clone(), id, cancel).await;
-    clear_run(&app);
-    result
+    let slot = begin_run(&app, id)?;
+    spawn_run(app, id, RunInput::Compact, slot);
+    Ok(())
 }
 
 #[tauri::command]

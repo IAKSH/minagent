@@ -11,6 +11,7 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "android")]
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -260,7 +261,13 @@ impl ProotRuntime {
             text.push('\n');
         }
         text.push_str("options timeout:2 attempts:2\n");
-        let tmp = path.with_extension("conf.tmp");
+        // 多个会话可同时进入 PRoot，临时文件名必须避免互相同步覆盖。
+        static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
+        let tmp = self.root.join(format!(
+            "resolv.conf.{}.{}.tmp",
+            std::process::id(),
+            NEXT_TMP.fetch_add(1, Ordering::Relaxed)
+        ));
         fs::write(&tmp, text)?;
         fs::rename(&tmp, &path)?;
         Ok(path)

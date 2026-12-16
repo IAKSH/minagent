@@ -53,7 +53,6 @@ export default function ChatView({
   const lastSessionRef = useRef<string | null>(null);
   const sessionId = agent.session?.id ?? "";
   const sessionBusy = agent.sessionBusy;
-  const blockedByOtherRun = agent.busy && !sessionBusy;
 
   const toolResults = useMemo(() => {
     const map = new Map<string, Message>();
@@ -174,7 +173,7 @@ export default function ChatView({
 
       <ContextBar
         context={agent.session?.context ?? null}
-        busy={agent.busy}
+        busy={sessionBusy}
         statsOpen={agent.statsOpen}
         onToggleStats={() => agent.setStatsOpen(!agent.statsOpen)}
         onCompact={() => {
@@ -219,7 +218,7 @@ export default function ChatView({
                     key={text}
                     type="button"
                     className="suggestion"
-                    disabled={blockedByOtherRun}
+                    disabled={sessionBusy}
                     onClick={() => agent.send(text).catch(() => undefined)}
                   >
                     <span className="suggestion-title">{title}</span>
@@ -289,7 +288,7 @@ export default function ChatView({
               type="button"
               className="btn btn-sm"
               onClick={() => agent.retry().catch(() => undefined)}
-              disabled={agent.busy}
+              disabled={sessionBusy}
             >
               重试
             </button>
@@ -308,7 +307,6 @@ export default function ChatView({
       <SlotItems slot="composer_toolbar" plugins={plugins} navigate={navigate} compact />
       <Composer
         busy={sessionBusy}
-        blocked={blockedByOtherRun}
         onSend={(text, files) => agent.send(text, files)}
         onStop={() => {
           agent.stop().catch(() => undefined);

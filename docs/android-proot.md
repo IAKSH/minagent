@@ -17,10 +17,13 @@ PRoot 在 MinAgent 里是 **会话级可选运行环境**，不是工作区类�
 - `Session.environment`：`{"kind":"native"}` 或 `{"kind":"proot","id":"debian"}`。旧会话缺少该字段时按
   `native` 反序列化。
 - `new_session(workspace?, environment?)`：省略参数时使用当前默认工作区与 `native`。
-- `update_session_setup(session_id, workspace, environment)`：只允许修改没有消息的空会话。
+- `update_session_setup(session_id, workspace, environment)`：只允许修改没有消息的空会话；
+  仅检查目标会话未在运行，其他会话并行运行不影响选择工作区/环境。
 - 写入前默认工作区由设置页的 `workspace` 字段决定；未设置时的默认目录为
   `<app_data_dir>/workspace`。修改默认值只影响之后创建的会话。
 - rootfs 安装目录：`<app_data_dir>/proot/<id>/rootfs`，完成标记是 `<app_data_dir>/proot/<id>/.installed`。
+- 会话之间可以并行运行，但 PRoot 环境的安装/删除仍是全局管理操作，要求所有会话空闲；
+  删除前会统计全部会话引用。
 
 ## 运行方式
 

@@ -202,7 +202,15 @@ CI=true pnpm tauri android build --debug --apk
 
 - `Session.workspace` 是宿主机目录，`Session.environment` 默认 `native`，可为 Android PRoot
   rootfs id。所有平台都能在空会话里改工作区；只有 Android arm64 且运行时/rootfs 可用时才能选
-  PRoot。`update_session_setup` 只允许 `messages.is_empty()` 的会话，发送首条消息后锁定。
+  PRoot。`update_session_setup` 只允许 `messages.is_empty()` 的会话，发送首条消息后锁定；
+  会话设置、重命名、删除只检查**目标会话**是否正在运行，不因其他会话运行而阻塞。
+- **多会话并行**：`AppState.runs` 是 `Mutex<HashMap<Uuid, CancellationToken>>`，每个会话最多
+  一个运行租约（`RunSlot` 在 Drop 时移除），不同会话可同时运行。运行事件统一经
+  `events::emit_session` 附带 `session_id`，前端按会话保存流式文本/liveTools/视图缓存。
+  `cancel_turn(session_id)` 只取消目标会话，`get_status` 返回全部运行会话 ID。
+  `run_turn`/`compact` 的整文件保存在持有该会话租约期间进行；与会话写入相关的命令必须用
+  `lock_session_write` 在运行注册表锁内完成“检查 + 写入”。插件、MCP、PRoot 安装/删除等
+  全局管理操作仍用 `ensure_idle`：只有所有会话空闲时才允许修改。
 - 省略工作区时使用 `workspace_for(config, paths)`（即设置页默认值；未设置才回退到
   `<app_data_dir>/workspace`），不要直接硬编码回退目录。显式工作区走绝对路径校验，Android 额外
   限制在 `app_data_dir` 内（用 canonicalize 防 `..`/符号链接逃逸）并拒绝 `..`。显式路径不存在会
@@ -246,6 +254,9 @@ CI=true pnpm tauri android build --debug --apk
 - 生命周期：启动异步加载；`libloading` 加载后**不卸载**；禁用只停止新调用；更新需重启。
 - 初始化前写 `<plugin>/.loading` 哨兵；启动时发现则标记错误，需禁用再启用重试。
 - 插件工具名：`plugin_<id>_<tool>`；MCP 工具名：`mcp_<server>_<tool>`；都需合法化并 ≤64。
+- 取消是**调用级**的：`NativePlugin::invoke(tool, args, cancel)` 把本次调用的 `AtomicBool`
+  放进 `HostContext` 供 `host_is_cancelled` 读取；同一插件的并发调用由 `call_lock` 排队
+  （等待期间超时/取消会在拿到锁后直接返回，不再误伤其他会话）。不要再引入全局插件取消标记。
 - UI：默认声明式 JSON（`set_page/set_slot/set_status/notify`）；可选 `ui.js` 在 WebView
   执行，仅负责 UI，通过 `plugin_action` 调 Rust。
 
@@ -279,12 +290,14 @@ CI=true pnpm tauri android build --debug --apk
   （已持久化的 tool 结果优先，运行中的状态/输出用 `liveTools` 补）。**不要把 `liveTools` 渲染在
   `StreamingBubble` 底部**：`liveTools` 整个回合不清空，放在底部会在下一轮生成时把之前的工具卡
   堆到消息最下方，直到 `turn_finished` 整段 session 刷新才跳回原位（Android/Linux 都复现过）。
-- 会话运行期间可以切换会话：后端同一时刻仍只允许一个运行，`useAgent` 用
-  `runningSessionId` 标记运行中的会话、用 `sessionBusy` 表示「当前查看的会话是否在运行」；
-  事件只更新运行中的会话及其缓存，切到其他会话时不要清空流式状态。会话栏按
-  `runningSessionId` 给对应行加 `.session-item.running` 和旋转指示器；不要在 `busy` 时禁用
-  `.session-main` 或让 `selectSession` 直接返回。查看其他会话时可以正常阅读，但 Composer 通过
-  `blocked` 与 `send` 的 busy 检查阻止并发发送；运行结束后再恢复可发送状态。
+- **多会话并行与切换**：`useAgent` 用 `runs: Record<sessionId, RunState>` 保存每个会话的
+  流式文本/思考、liveTools 和实时视图缓存；`runningSessionIds = Object.keys(runs)`，
+  `sessionBusy` 只表示「当前查看的会话是否在运行」，`busy` 只表示「任意会话在运行」
+  （用于状态点和 Android 前台服务）。事件按 `session_id` 路由，只更新对应会话；切换会话时
+  优先用运行缓存的视图，不要因为其他会话运行而禁用当前会话的 Composer/SessionSetup/
+  压缩/重命名/删除。会话栏按 `runningSessionIds` 标记运行行；不要在 `busy` 时禁用
+  `.session-main` 或让 `selectSession` 直接返回。`send/retry/compact` 只拒绝目标会话
+  已在运行；`cancel_turn` 必须带目标会话 ID。全局设置（PRoot 安装/删除等）仍可用 `busy` 禁用。
 
 ### 附件上传
 
@@ -373,7 +386,7 @@ CI=true pnpm tauri android build --debug --apk
 ## 当前已知缺口 / 可选后续
 
 - 无沙盒、无命令审批、无插件签名；原生插件崩溃会带崩应用。
-- 工具顺序执行，未并行；未实现子 agent / Responses API；模型输入不支持多模态
+- 同一回合内工具顺序执行（不同会话可并行）；未实现子 agent / Responses API；模型输入不支持多模态
   （上传的图片/视频只做渲染展示，模型只能拿到附件路径，不能直接看到画面）。
 - 插件/MCP 管理器仍在 `src-tauri` 适配层（Rust 但与 Tauri 耦合）；若要可复用核心，
   可抽独立 runtime crate（`RuntimeEvent` + `RuntimeHost`）。

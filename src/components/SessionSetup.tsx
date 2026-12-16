@@ -41,7 +41,7 @@ export default function SessionSetup({ agent, proot, navigate }: Props) {
   }, [session?.id, session?.workspace, sessionEnvironmentKey]);
 
   if (!session) return null;
-  const blocked = agent.busy;
+  const blocked = agent.sessionBusy;
 
   const applySetup = async (
     nextWorkspace: string,
@@ -181,7 +181,7 @@ export default function SessionSetup({ agent, proot, navigate }: Props) {
       </form>
       {blocked ? (
         <div className="inline-warning">
-          其他会话正在运行，完成或停止后才能修改会话设置。
+          当前会话正在运行，完成或停止后才能修改会话设置。
         </div>
       ) : null}
       <div className="session-setup-foot">

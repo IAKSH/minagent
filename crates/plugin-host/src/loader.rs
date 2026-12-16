@@ -1,7 +1,8 @@
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::mem::ManuallyDrop;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, TryLockError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use libloading::Library;
 use serde::Serialize;
@@ -30,11 +31,12 @@ pub struct PluginRuntimeInfo {
 pub trait HostHooks: Send + Sync {
     fn log(&self, level: i32, message: &str);
     fn ui(&self, update: UiUpdate);
-    fn is_cancelled(&self) -> bool;
 }
 
 struct HostContext {
     hooks: Arc<dyn HostHooks>,
+    /// 当前插件调用自己的取消标记；同一插件的调用由 `call_lock` 串行化。
+    cancel: Mutex<Arc<AtomicBool>>,
 }
 
 pub struct NativePlugin {
@@ -83,7 +85,12 @@ unsafe extern "C" fn host_is_cancelled(user_data: *mut c_void) -> i32 {
     }
     std::panic::catch_unwind(|| {
         let context = &*(user_data as *const HostContext);
-        i32::from(context.hooks.is_cancelled())
+        let cancelled = context
+            .cancel
+            .lock()
+            .map(|flag| flag.load(Ordering::SeqCst))
+            .unwrap_or(false);
+        i32::from(cancelled)
     })
     .unwrap_or(0)
 }
@@ -147,7 +154,10 @@ impl NativePlugin {
         let shutdown_fn = *shutdown_fn;
         let init_fn = *init_fn;
 
-        let mut context = Box::new(HostContext { hooks });
+        let mut context = Box::new(HostContext {
+            hooks,
+            cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
+        });
         let user_data = (&mut *context as *mut HostContext) as *mut c_void;
         let api = Box::new(HostApi {
             abi_version: ABI_VERSION,
@@ -180,14 +190,22 @@ impl NativePlugin {
         &self.path
     }
 
-    pub fn invoke(&self, tool: &str, args: &Value) -> Result<Value> {
-        let _guard = match self.call_lock.try_lock() {
-            Ok(guard) => guard,
-            Err(TryLockError::WouldBlock) => return Err(PluginError::Busy),
-            Err(TryLockError::Poisoned(_)) => {
-                return Err(PluginError::Internal("插件调用锁已中毒".to_string()))
-            }
-        };
+    /// 同一插件的调用会排队执行；`cancel` 只影响本次调用，可被宿主线程置位。
+    pub fn invoke(
+        &self,
+        tool: &str,
+        args: &Value,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<Value> {
+        let _guard = self.call_lock.lock().unwrap_or_else(|error| error.into_inner());
+        if cancel.load(Ordering::SeqCst) {
+            return Err(PluginError::Tool("插件调用已取消".to_string()));
+        }
+        *self
+            .context
+            .cancel
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = cancel;
         let tool_c = CString::new(tool)
             .map_err(|error| PluginError::Internal(format!("工具名非法: {error}")))?;
         let args_c = CString::new(serde_json::to_string(args)?)
@@ -264,4 +282,3 @@ impl Drop for NativePlugin {
         let _ = &self.library;
     }
 }
-

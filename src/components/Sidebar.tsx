@@ -142,7 +142,7 @@ export default function Sidebar({
               <div className="empty-hint">暂无会话</div>
             ) : (
               agent.sessions.map((session) => {
-                const running = agent.runningSessionId === session.id;
+                const running = agent.runningSessionIds.includes(session.id);
                 return (
                   <div
                     key={session.id}
@@ -180,7 +180,7 @@ export default function Sidebar({
                         className="icon-btn"
                         title="重命名"
                         aria-label="重命名会话"
-                        disabled={agent.busy}
+                        disabled={running}
                         onClick={() => {
                           const title = window.prompt("会话名称", session.title);
                           if (title !== null) {
@@ -197,7 +197,7 @@ export default function Sidebar({
                         className="icon-btn danger"
                         title="删除"
                         aria-label="删除会话"
-                        disabled={agent.busy}
+                        disabled={running}
                         onClick={() => {
                           if (window.confirm(`删除会话「${session.title}」？`)) {
                             agent.deleteSession(session.id).catch(() => undefined);

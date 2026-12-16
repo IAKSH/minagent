@@ -5,7 +5,7 @@ mod paths;
 mod plugin_manager;
 mod state;
 
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, RwLock};
 
 use tauri::Manager;
 
@@ -51,7 +51,7 @@ pub fn run() {
                 plugins: plugins.clone(),
                 mcp: mcp.clone(),
                 proot,
-                run: Mutex::new(None),
+                runs: Default::default(),
             });
             tauri::async_runtime::spawn(async move {
                 plugins.load_all().await;

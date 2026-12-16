@@ -60,8 +60,8 @@ export const api = {
   sendMessage: (sessionId: string, text: string, attachments: Attachment[] = []) =>
     invoke<void>("send_message", { sessionId, text, attachments }),
   retryTurn: (sessionId: string) => invoke<void>("retry_turn", { sessionId }),
-  cancelTurn: () => invoke<void>("cancel_turn"),
-  compactSession: (sessionId: string) => invoke<boolean>("compact_session", { sessionId }),
+  cancelTurn: (sessionId: string) => invoke<void>("cancel_turn", { sessionId }),
+  compactSession: (sessionId: string) => invoke<void>("compact_session", { sessionId }),
   getStatus: () => invoke<RunStatus>("get_status"),
 
   listSkills: () => invoke<SkillInfo[]>("list_skills"),
