@@ -276,6 +276,12 @@ CI=true pnpm tauri android build --debug --apk
   （已持久化的 tool 结果优先，运行中的状态/输出用 `liveTools` 补）。**不要把 `liveTools` 渲染在
   `StreamingBubble` 底部**：`liveTools` 整个回合不清空，放在底部会在下一轮生成时把之前的工具卡
   堆到消息最下方，直到 `turn_finished` 整段 session 刷新才跳回原位（Android/Linux 都复现过）。
+- 会话运行期间可以切换会话：后端同一时刻仍只允许一个运行，`useAgent` 用
+  `runningSessionId` 标记运行中的会话、用 `sessionBusy` 表示「当前查看的会话是否在运行」；
+  事件只更新运行中的会话及其缓存，切到其他会话时不要清空流式状态。会话栏按
+  `runningSessionId` 给对应行加 `.session-item.running` 和旋转指示器；不要在 `busy` 时禁用
+  `.session-main` 或让 `selectSession` 直接返回。查看其他会话时可以正常阅读，但 Composer 通过
+  `blocked` 与 `send` 的 busy 检查阻止并发发送；运行结束后再恢复可发送状态。
 
 ### 附件上传
 

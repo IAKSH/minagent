@@ -14,11 +14,17 @@ interface PendingAttachment {
 
 interface Props {
   busy: boolean;
+  blocked?: boolean;
   onSend: (text: string, files: File[]) => Promise<void> | void;
   onStop: () => void;
 }
 
-export default function Composer({ busy, onSend, onStop }: Props) {
+export default function Composer({
+  busy,
+  blocked = false,
+  onSend,
+  onStop,
+}: Props) {
   const [text, setText] = useState("");
   const [pending, setPending] = useState<PendingAttachment[]>([]);
   const [warning, setWarning] = useState<string | null>(null);
@@ -95,7 +101,9 @@ export default function Composer({ busy, onSend, onStop }: Props) {
 
   const submit = async () => {
     const trimmed = text.trim();
-    if (busy || submitting || (!trimmed && pending.length === 0)) return;
+    if (busy || blocked || submitting || (!trimmed && pending.length === 0)) {
+      return;
+    }
     setSubmitting(true);
     setWarning(null);
     try {
@@ -157,6 +165,11 @@ export default function Composer({ busy, onSend, onStop }: Props) {
             </div>
           ) : null}
           {warning ? <div className="composer-warning">{warning}</div> : null}
+          {blocked && !busy ? (
+            <div className="composer-warning" role="status">
+              另一个会话正在运行，完成或停止后才能发送
+            </div>
+          ) : null}
           <textarea
             ref={inputRef}
             value={text}
@@ -208,7 +221,7 @@ export default function Composer({ busy, onSend, onStop }: Props) {
               aria-label="添加文件"
               title="添加文件"
               onClick={pickFiles}
-              disabled={busy || submitting}
+              disabled={busy || blocked || submitting}
             >
               <Icon name="paperclip" size={16} />
             </button>
@@ -237,11 +250,13 @@ export default function Composer({ busy, onSend, onStop }: Props) {
               <button
                 type="button"
                 className="send-btn"
-                title="发送（Enter）"
+                title={blocked ? "另一个会话正在运行" : "发送（Enter）"}
                 aria-label="发送"
                 onClick={() => void submit()}
                 disabled={
-                  submitting || (!text.trim() && pending.length === 0)
+                  blocked ||
+                  submitting ||
+                  (!text.trim() && pending.length === 0)
                 }
               >
                 <Icon name="arrow-up" size={17} />

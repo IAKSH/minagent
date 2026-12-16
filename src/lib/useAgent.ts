@@ -37,7 +37,12 @@ export interface AgentController {
   appInfo: AppInfo | null;
   sessions: SessionSummary[];
   session: SessionView | null;
+  /** 是否有任意会话正在运行（后端同一时刻只允许一个运行）。 */
   busy: boolean;
+  /** 当前查看的会话是否正在运行。 */
+  sessionBusy: boolean;
+  /** 正在运行的会话 ID；用于在会话栏中标记运行中的会话。 */
+  runningSessionId: string | null;
   streamingText: string;
   streamingReasoning: string;
   liveTools: LiveTool[];
@@ -61,6 +66,11 @@ export interface AgentController {
   saveConfig: (config: Config) => Promise<Config>;
   refreshSessions: () => Promise<void>;
   clearError: () => void;
+}
+
+interface ScopedError {
+  sessionId: string | null;
+  message: string;
 }
 
 function readFileAsBase64(file: File): Promise<{ data: string; mime: string }> {
@@ -88,39 +98,142 @@ export function useAgent(): AgentController {
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [session, setSession] = useState<SessionView | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [runningSessionId, setRunningSessionId] = useState<string | null>(null);
   const [streamingText, setStreamingText] = useState("");
   const [streamingReasoning, setStreamingReasoning] = useState("");
   const [liveTools, setLiveTools] = useState<LiveTool[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ScopedError | null>(null);
   const [notice, setNotice] = useState<ToastMessage | null>(null);
   const [statsOpen, setStatsOpen] = useState(false);
 
   const sessionRef = useRef<SessionView | null>(null);
-  const busyRef = useRef(false);
+  const runningSessionIdRef = useRef<string | null>(null);
+  // 运行中会话的缓存视图：切换出去后仍按事件更新，切回时可直接恢复实时内容。
+  const runSessionRef = useRef<SessionView | null>(null);
+  const lastRunSessionIdRef = useRef<string | null>(null);
+  const sessionRequestRef = useRef(0);
   const initialized = useRef(false);
+
+  const busy = runningSessionId !== null;
+  const sessionBusy =
+    runningSessionId !== null && runningSessionId === session?.id;
+  const visibleError =
+    error && (error.sessionId === null || error.sessionId === session?.id)
+      ? error.message
+      : null;
 
   useEffect(() => {
     sessionRef.current = session;
-    busyRef.current = busy;
-  }, [session, busy]);
+  }, [session]);
 
   useEffect(() => {
-    syncNativeRunActive(busy);
-  }, [busy]);
+    syncNativeRunActive(runningSessionId !== null);
+  }, [runningSessionId]);
+
+  const applySession = useCallback((view: SessionView | null) => {
+    sessionRef.current = view;
+    setSession(view);
+  }, []);
+
+  const setSessionError = useCallback(
+    (message: string, sessionId?: string | null) => {
+      setError({
+        sessionId:
+          sessionId === undefined ? (sessionRef.current?.id ?? null) : sessionId,
+        message,
+      });
+    },
+    [],
+  );
+
+  const clearSessionError = useCallback((sessionId: string | null) => {
+    setError((prev) =>
+      prev && (prev.sessionId === null || prev.sessionId === sessionId)
+        ? null
+        : prev,
+    );
+  }, []);
+
+  // 登记一个运行中的会话：不触碰实时文本，供启动/可见性校准使用。
+  const adoptRun = useCallback((sessionId: string, view: SessionView | null) => {
+    runningSessionIdRef.current = sessionId;
+    lastRunSessionIdRef.current = sessionId;
+    if (view && view.id === sessionId) {
+      runSessionRef.current = view;
+    } else if (runSessionRef.current?.id !== sessionId) {
+      runSessionRef.current = null;
+    }
+    setRunningSessionId(sessionId);
+  }, []);
+
+  // 从本地发起新回合：登记运行会话并清空上一回合的实时状态。
+  const beginRun = useCallback(
+    (sessionId: string, view: SessionView | null) => {
+      adoptRun(sessionId, view);
+      setStreamingText("");
+      setStreamingReasoning("");
+      setLiveTools([]);
+    },
+    [adoptRun],
+  );
+
+  const endRun = useCallback((expectedId?: string | null) => {
+    if (
+      expectedId &&
+      runningSessionIdRef.current &&
+      runningSessionIdRef.current !== expectedId
+    ) {
+      return;
+    }
+    runningSessionIdRef.current = null;
+    setRunningSessionId(null);
+    setStreamingText("");
+    setStreamingReasoning("");
+    setLiveTools([]);
+  }, []);
+
+  const appendRunMessage = useCallback(
+    (message: Message) => {
+      const runId = runningSessionIdRef.current;
+      if (!runId) return;
+      const cached = runSessionRef.current;
+      if (cached && cached.id === runId) {
+        const next = { ...cached, messages: [...cached.messages, message] };
+        runSessionRef.current = next;
+        if (sessionRef.current?.id === runId) applySession(next);
+        return;
+      }
+      // 缓存尚未建立时，至少保证当前正在查看的运行会话不丢消息。
+      if (sessionRef.current?.id === runId) {
+        const next = {
+          ...sessionRef.current,
+          messages: [...sessionRef.current.messages, message],
+        };
+        runSessionRef.current = next;
+        applySession(next);
+      }
+    },
+    [applySession],
+  );
 
   const refreshSessions = useCallback(async () => {
     const list = await api.listSessions();
     setSessions(list);
   }, []);
 
-  const loadSession = useCallback(async (id: string) => {
-    const view = await api.getSession(id);
-    setSession(view);
-    setStreamingText("");
-    setStreamingReasoning("");
-    setLiveTools([]);
-  }, []);
+  const loadSession = useCallback(
+    async (id: string) => {
+      const requestId = ++sessionRequestRef.current;
+      const view = await api.getSession(id);
+      // 快速切换会话时，旧的请求不能覆盖后选中的会话。
+      if (requestId !== sessionRequestRef.current) return;
+      applySession(view);
+      if (runningSessionIdRef.current === id) {
+        runSessionRef.current = view;
+      }
+    },
+    [applySession],
+  );
 
   const bootstrap = useCallback(async () => {
     const nativeLibDir = getAndroidNativeLibDir();
@@ -138,39 +251,62 @@ export function useAgent(): AgentController {
     setSessions(list);
     const status = await api.getStatus();
     if (status.running && status.session_id) {
-      setBusy(true);
-      syncNativeRunActive(true);
       await loadSession(status.session_id);
+      const view =
+        sessionRef.current?.id === status.session_id
+          ? sessionRef.current
+          : null;
+      adoptRun(status.session_id, view);
       return;
     }
     if (list.length > 0) {
       await loadSession(list[0].id);
     } else {
       const view = await api.newSession();
-      setSession(view);
+      applySession(view);
       setSessions(await api.listSessions());
     }
-  }, [loadSession]);
+  }, [adoptRun, applySession, loadSession]);
 
   useEffect(() => {
     if (initialized.current) return;
     initialized.current = true;
-    bootstrap().catch((err) => setError(errorMessage(err)));
-  }, [bootstrap]);
+    bootstrap().catch((err) => setSessionError(errorMessage(err), null));
+  }, [bootstrap, setSessionError]);
 
   useEffect(() => {
     let unlisten: (() => void) | null = null;
     let disposed = false;
     listenAgentEvents((event) => {
       switch (event.type) {
-        case "run_started":
-          setBusy(true);
-          syncNativeRunActive(true);
+        case "run_started": {
+          const sessionId = event.session_id;
+          if (runningSessionIdRef.current === sessionId) {
+            if (runSessionRef.current?.id !== sessionId) {
+              if (sessionRef.current?.id === sessionId) {
+                runSessionRef.current = sessionRef.current;
+              }
+            }
+          } else {
+            const viewed =
+              sessionRef.current?.id === sessionId ? sessionRef.current : null;
+            beginRun(sessionId, viewed);
+          }
+          if (runSessionRef.current?.id !== sessionId) {
+            api
+              .getSession(sessionId)
+              .then((view) => {
+                if (runningSessionIdRef.current !== sessionId) return;
+                if (runSessionRef.current?.id === view.id) return;
+                runSessionRef.current = view;
+                if (sessionRef.current?.id === view.id) applySession(view);
+              })
+              .catch(() => undefined);
+          }
           break;
+        }
         case "user_message":
-          setSession((prev) =>
-            prev ? { ...prev, messages: [...prev.messages, event.message] } : prev,
-          );
+          appendRunMessage(event.message);
           break;
         case "assistant_delta":
           setStreamingText((text) => text + event.text);
@@ -179,9 +315,7 @@ export function useAgent(): AgentController {
           setStreamingReasoning((text) => text + event.text);
           break;
         case "assistant_message":
-          setSession((prev) =>
-            prev ? { ...prev, messages: [...prev.messages, event.message] } : prev,
-          );
+          appendRunMessage(event.message);
           setStreamingText("");
           setStreamingReasoning("");
           break;
@@ -217,37 +351,50 @@ export function useAgent(): AgentController {
             ),
           );
           break;
-        case "turn_finished":
-          setSession(event.session);
-          setBusy(false);
-          syncNativeRunActive(false);
-          setStreamingText("");
-          setStreamingReasoning("");
-          setLiveTools([]);
+        case "turn_finished": {
+          const view = event.session;
+          runSessionRef.current = view;
+          if (sessionRef.current?.id === view.id) applySession(view);
+          endRun(view.id);
           refreshSessions().catch(() => undefined);
           break;
-        case "run_finished":
-          setBusy(false);
-          syncNativeRunActive(false);
+        }
+        case "run_finished": {
+          const finishedId =
+            runSessionRef.current?.id ?? lastRunSessionIdRef.current ?? null;
           if (event.error) {
-            setError(event.error);
+            setSessionError(event.error, finishedId);
           } else if (event.canceled) {
             setNotice({ level: "info", message: "已停止本轮运行" });
           }
-          {
-            const current = sessionRef.current;
-            if (current) {
-              api
-                .getSession(current.id)
-                .then(setSession)
-                .catch(() => undefined);
-            }
+          const sameRun =
+            runningSessionIdRef.current === null ||
+            runningSessionIdRef.current === finishedId;
+          endRun(finishedId);
+          if (sameRun) runSessionRef.current = null;
+          if (finishedId && sessionRef.current?.id === finishedId) {
+            api
+              .getSession(finishedId)
+              .then((view) => {
+                if (
+                  sameRun &&
+                  sessionRef.current?.id === finishedId &&
+                  runningSessionIdRef.current === null
+                ) {
+                  applySession(view);
+                }
+              })
+              .catch(() => undefined);
           }
           break;
+        }
         case "notice":
           setNotice({ level: event.level, message: event.message });
           if (event.level === "error") {
-            setError(event.message);
+            setSessionError(
+              event.message,
+              runningSessionIdRef.current ?? lastRunSessionIdRef.current ?? null,
+            );
           }
           break;
         case "usage":
@@ -269,12 +416,19 @@ export function useAgent(): AgentController {
           unlisten = fn;
         }
       })
-      .catch((err) => setError(errorMessage(err)));
+      .catch((err) => setSessionError(errorMessage(err), null));
     return () => {
       disposed = true;
       unlisten?.();
     };
-  }, [refreshSessions]);
+  }, [
+    appendRunMessage,
+    applySession,
+    beginRun,
+    endRun,
+    refreshSessions,
+    setSessionError,
+  ]);
 
   useEffect(() => {
     if (!notice) return;
@@ -290,9 +444,19 @@ export function useAgent(): AgentController {
       api
         .getStatus()
         .then((status) => {
-          setBusy(status.running);
-          syncNativeRunActive(status.running);
-          if (status.running) return;
+          if (status.running && status.session_id) {
+            const sessionId = status.session_id;
+            const viewed =
+              sessionRef.current?.id === sessionId ? sessionRef.current : null;
+            const cached =
+              runSessionRef.current?.id === sessionId
+                ? runSessionRef.current
+                : null;
+            adoptRun(sessionId, viewed ?? cached);
+            return;
+          }
+          endRun();
+          runSessionRef.current = null;
           const current = sessionRef.current;
           if (current) {
             loadSession(current.id).catch(() => undefined);
@@ -305,126 +469,159 @@ export function useAgent(): AgentController {
     return () => {
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [loadSession, refreshSessions]);
+  }, [adoptRun, endRun, loadSession, refreshSessions]);
 
   const send = useCallback(async (text: string, files: File[] = []) => {
     const trimmed = text.trim();
     if (!trimmed && files.length === 0) return;
+    // 后端同一时刻只允许一个运行：查看其他会话时仍应能阅读和切换，但不能发送。
+    if (runningSessionIdRef.current) {
+      const message = "其他会话正在运行，请等待完成或先停止";
+      setNotice({ level: "warn", message });
+      throw new Error(message);
+    }
+    let target: SessionView | null = null;
     try {
-      let current = sessionRef.current;
-      if (!current) {
-        current = await api.newSession();
-        setSession(current);
+      target = sessionRef.current;
+      if (!target) {
+        target = await api.newSession();
+        sessionRequestRef.current += 1;
+        applySession(target);
       }
-      setError(null);
-      setBusy(true);
-      syncNativeRunActive(true);
-      setStreamingText("");
-      setStreamingReasoning("");
-      setLiveTools([]);
+      clearSessionError(target.id);
+      beginRun(target.id, target);
       const attachments: Attachment[] = [];
       for (const file of files) {
         const { data, mime } = await readFileAsBase64(file);
         attachments.push(
-          await api.saveAttachment(current.id, file.name, mime, data),
+          await api.saveAttachment(target.id, file.name, mime, data),
         );
       }
-      await api.sendMessage(current.id, trimmed, attachments);
+      await api.sendMessage(target.id, trimmed, attachments);
     } catch (err) {
-      setBusy(false);
-      syncNativeRunActive(false);
-      setError(errorMessage(err));
+      if (target) endRun(target.id);
+      setSessionError(
+        errorMessage(err),
+        target?.id ?? sessionRef.current?.id ?? null,
+      );
       throw err;
     }
-  }, []);
+  }, [
+    applySession,
+    beginRun,
+    clearSessionError,
+    endRun,
+    setSessionError,
+  ]);
 
   const stop = useCallback(async () => {
     try {
       await api.cancelTurn();
     } catch (err) {
-      setError(errorMessage(err));
+      setSessionError(errorMessage(err));
     }
-  }, []);
+  }, [setSessionError]);
 
   const retry = useCallback(async () => {
     const current = sessionRef.current;
     if (!current) return;
+    if (runningSessionIdRef.current) {
+      setNotice({
+        level: "warn",
+        message: "其他会话正在运行，请等待完成或先停止",
+      });
+      return;
+    }
     try {
-      setError(null);
-      setBusy(true);
-      syncNativeRunActive(true);
+      clearSessionError(current.id);
+      beginRun(current.id, current);
       await api.retryTurn(current.id);
     } catch (err) {
-      setBusy(false);
-      syncNativeRunActive(false);
-      setError(errorMessage(err));
+      endRun(current.id);
+      setSessionError(errorMessage(err), current.id);
     }
-  }, []);
+  }, [beginRun, clearSessionError, endRun, setSessionError]);
 
   const compact = useCallback(async () => {
     const current = sessionRef.current;
-    if (!current || busyRef.current) return;
+    if (!current || runningSessionIdRef.current) return;
     try {
-      setError(null);
+      clearSessionError(current.id);
+      beginRun(current.id, current);
       const compacted = await api.compactSession(current.id);
       if (!compacted) {
         setNotice({ level: "info", message: "消息太少，无需压缩" });
       }
-      await loadSession(current.id);
+      if (sessionRef.current?.id === current.id) {
+        await loadSession(current.id);
+      }
     } catch (err) {
-      setError(errorMessage(err));
+      endRun(current.id);
+      setSessionError(errorMessage(err), current.id);
     }
-  }, [loadSession]);
+  }, [beginRun, clearSessionError, endRun, loadSession, setSessionError]);
 
   const newSession = useCallback(async () => {
-    if (busyRef.current) return;
     try {
       const view = await api.newSession();
-      setSession(view);
-      setError(null);
+      sessionRequestRef.current += 1;
+      applySession(view);
       await refreshSessions();
     } catch (err) {
-      setError(errorMessage(err));
+      setSessionError(errorMessage(err));
     }
-  }, [refreshSessions]);
+  }, [applySession, refreshSessions, setSessionError]);
 
   const updateSessionSetup = useCallback(
     async (workspace: string, environment: SessionEnvironment) => {
       const current = sessionRef.current;
       if (!current) return;
       try {
+        if (runningSessionIdRef.current) {
+          const message = "有会话正在运行，请等待完成或先停止";
+          setSessionError(message, current.id);
+          throw new Error(message);
+        }
         const view = await api.updateSessionSetup(
           current.id,
           workspace,
           environment,
         );
         if (sessionRef.current?.id !== current.id) return;
-        setSession(view);
-        setError(null);
+        applySession(view);
+        clearSessionError(current.id);
       } catch (err) {
-        setError(errorMessage(err));
+        setSessionError(errorMessage(err), current.id);
         throw err;
       }
     },
-    [],
+    [applySession, clearSessionError, setSessionError],
   );
 
   const selectSession = useCallback(
     async (id: string) => {
-      if (busyRef.current || sessionRef.current?.id === id) return;
+      if (sessionRef.current?.id === id) return;
       try {
-        await loadSession(id);
-        setError(null);
+        if (
+          runningSessionIdRef.current === id &&
+          runSessionRef.current?.id === id
+        ) {
+          // 切回运行中的会话时直接用缓存视图，避免请求与实时事件互相覆盖。
+          sessionRequestRef.current += 1;
+          applySession(runSessionRef.current);
+        } else {
+          await loadSession(id);
+        }
       } catch (err) {
-        setError(errorMessage(err));
+        setSessionError(errorMessage(err));
       }
     },
-    [loadSession],
+    [applySession, loadSession, setSessionError],
   );
 
   const deleteSession = useCallback(
     async (id: string) => {
-      if (busyRef.current) return;
+      if (runningSessionIdRef.current) return;
       try {
         await api.deleteSession(id);
         const list = await api.listSessions();
@@ -434,15 +631,16 @@ export function useAgent(): AgentController {
             await loadSession(list[0].id);
           } else {
             const view = await api.newSession();
-            setSession(view);
+            sessionRequestRef.current += 1;
+            applySession(view);
             setSessions(await api.listSessions());
           }
         }
       } catch (err) {
-        setError(errorMessage(err));
+        setSessionError(errorMessage(err));
       }
     },
-    [loadSession],
+    [applySession, loadSession, setSessionError],
   );
 
   const renameSession = useCallback(
@@ -450,12 +648,15 @@ export function useAgent(): AgentController {
       try {
         await api.renameSession(id, title);
         await refreshSessions();
-        setSession((prev) => (prev && prev.id === id ? { ...prev, title } : prev));
+        const current = sessionRef.current;
+        if (current && current.id === id) {
+          applySession({ ...current, title });
+        }
       } catch (err) {
-        setError(errorMessage(err));
+        setSessionError(errorMessage(err));
       }
     },
-    [refreshSessions],
+    [applySession, refreshSessions, setSessionError],
   );
 
   const refreshConfig = useCallback(async () => {
@@ -470,7 +671,9 @@ export function useAgent(): AgentController {
     return saved;
   }, []);
 
-  const clearError = useCallback(() => setError(null), []);
+  const clearError = useCallback(() => {
+    clearSessionError(sessionRef.current?.id ?? null);
+  }, [clearSessionError]);
 
   return useMemo(
     () => ({
@@ -479,10 +682,12 @@ export function useAgent(): AgentController {
       sessions,
       session,
       busy,
+      sessionBusy,
+      runningSessionId,
       streamingText,
       streamingReasoning,
       liveTools,
-      error,
+      error: visibleError,
       notice,
       statsOpen,
       setStatsOpen,
@@ -506,10 +711,12 @@ export function useAgent(): AgentController {
       sessions,
       session,
       busy,
+      sessionBusy,
+      runningSessionId,
       streamingText,
       streamingReasoning,
       liveTools,
-      error,
+      visibleError,
       notice,
       statsOpen,
       send,

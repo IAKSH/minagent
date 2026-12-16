@@ -52,6 +52,8 @@ export default function ChatView({
   const atBottomRef = useRef(true);
   const lastSessionRef = useRef<string | null>(null);
   const sessionId = agent.session?.id ?? "";
+  const sessionBusy = agent.sessionBusy;
+  const blockedByOtherRun = agent.busy && !sessionBusy;
 
   const toolResults = useMemo(() => {
     const map = new Map<string, Message>();
@@ -129,9 +131,9 @@ export default function ChatView({
   }, [
     sessionId,
     visibleMessages.length,
-    agent.streamingText,
-    agent.busy,
-    agent.liveTools.length,
+    sessionBusy,
+    sessionBusy ? agent.streamingText : "",
+    sessionBusy ? agent.liveTools.length : 0,
   ]);
 
   const showReasoning = agent.config?.ui.show_reasoning ?? true;
@@ -196,11 +198,11 @@ export default function ChatView({
       <div className={`chat-body ${agent.statsOpen ? "with-stats" : ""}`}>
         <div
           className={`messages ${
-            visibleMessages.length === 0 && !agent.busy ? "is-empty" : ""
+            visibleMessages.length === 0 && !sessionBusy ? "is-empty" : ""
           }`}
           ref={scrollRef}
         >
-          {visibleMessages.length === 0 && !agent.busy ? (
+          {visibleMessages.length === 0 && !sessionBusy ? (
             <div className="empty-state">
               <div className="empty-mark" aria-hidden="true">
                 ✻
@@ -217,6 +219,7 @@ export default function ChatView({
                     key={text}
                     type="button"
                     className="suggestion"
+                    disabled={blockedByOtherRun}
                     onClick={() => agent.send(text).catch(() => undefined)}
                   >
                     <span className="suggestion-title">{title}</span>
@@ -247,7 +250,7 @@ export default function ChatView({
               message={message}
               toolResults={toolResults}
               liveTools={liveTools}
-              busy={agent.busy}
+              busy={sessionBusy}
               showReasoning={showReasoning}
               sessionId={agent.session?.id ?? ""}
               plugins={plugins}
@@ -255,7 +258,7 @@ export default function ChatView({
             />
           ))}
 
-          {agent.busy &&
+          {sessionBusy &&
           (agent.streamingText ||
             agent.streamingReasoning ||
             !agent.liveTools.some((tool) => tool.running)) ? (
@@ -304,7 +307,8 @@ export default function ChatView({
 
       <SlotItems slot="composer_toolbar" plugins={plugins} navigate={navigate} compact />
       <Composer
-        busy={agent.busy}
+        busy={sessionBusy}
+        blocked={blockedByOtherRun}
         onSend={(text, files) => agent.send(text, files)}
         onStop={() => {
           agent.stop().catch(() => undefined);

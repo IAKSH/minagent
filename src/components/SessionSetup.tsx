@@ -41,12 +41,13 @@ export default function SessionSetup({ agent, proot, navigate }: Props) {
   }, [session?.id, session?.workspace, sessionEnvironmentKey]);
 
   if (!session) return null;
+  const blocked = agent.busy;
 
   const applySetup = async (
     nextWorkspace: string,
     nextEnvironment: SessionEnvironment,
   ) => {
-    if (saving) return;
+    if (saving || blocked) return;
     setSaving(true);
     setLocalError(null);
     try {
@@ -107,7 +108,7 @@ export default function SessionSetup({ agent, proot, navigate }: Props) {
               onChange={(event) => setWorkspaceDraft(event.target.value)}
               placeholder={defaultWorkspace}
               spellCheck={false}
-              disabled={saving}
+              disabled={saving || blocked}
               aria-label="会话工作区"
             />
             {!isAndroid ? (
@@ -117,7 +118,7 @@ export default function SessionSetup({ agent, proot, navigate }: Props) {
                 onClick={() => {
                   chooseWorkspace().catch(() => undefined);
                 }}
-                disabled={saving}
+                disabled={saving || blocked}
               >
                 选择目录
               </button>
@@ -128,7 +129,7 @@ export default function SessionSetup({ agent, proot, navigate }: Props) {
               onClick={() => {
                 useDefault().catch(() => undefined);
               }}
-              disabled={saving || !defaultWorkspace}
+              disabled={saving || blocked || !defaultWorkspace}
             >
               默认
             </button>
@@ -146,7 +147,7 @@ export default function SessionSetup({ agent, proot, navigate }: Props) {
                   setEnvironmentDraft(next);
                   applySetup(workspaceDraft, next).catch(() => undefined);
                 }}
-                disabled={saving}
+                disabled={saving || blocked}
                 aria-label="会话运行环境"
               >
                 <option value="native">Android 原生</option>
@@ -173,11 +174,16 @@ export default function SessionSetup({ agent, proot, navigate }: Props) {
         <button
           type="submit"
           className="btn btn-sm btn-primary setup-apply"
-          disabled={saving || (!dirty && !localError)}
+          disabled={saving || blocked || (!dirty && !localError)}
         >
           {saving ? "应用中…" : "应用"}
         </button>
       </form>
+      {blocked ? (
+        <div className="inline-warning">
+          其他会话正在运行，完成或停止后才能修改会话设置。
+        </div>
+      ) : null}
       <div className="session-setup-foot">
         {isAndroid
           ? "Android 仅支持应用私有目录，不存在的路径会创建；PRoot 只替换 run_command 的 Linux 用户态，文件与附件仍使用该工作区，不是沙盒。"

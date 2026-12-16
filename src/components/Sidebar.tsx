@@ -111,7 +111,6 @@ export default function Sidebar({
         <button
           type="button"
           className="btn btn-primary new-chat"
-          disabled={agent.busy}
           onClick={() => {
             agent.newSession().catch(() => undefined);
             navigate({ kind: "chat" });
@@ -142,64 +141,75 @@ export default function Sidebar({
             {agent.sessions.length === 0 ? (
               <div className="empty-hint">暂无会话</div>
             ) : (
-              agent.sessions.map((session) => (
-                <div
-                  key={session.id}
-                  className={`session-item ${
-                    agent.session?.id === session.id ? "active" : ""
-                  }`}
-                >
-                  <button
-                    type="button"
-                    className="session-main"
-                    disabled={agent.busy}
-                    onClick={() => {
-                      agent.selectSession(session.id).catch(() => undefined);
-                      navigate({ kind: "chat" });
-                    }}
+              agent.sessions.map((session) => {
+                const running = agent.runningSessionId === session.id;
+                return (
+                  <div
+                    key={session.id}
+                    className={`session-item ${
+                      agent.session?.id === session.id ? "active" : ""
+                    } ${running ? "running" : ""}`}
                   >
-                    <span className="session-title">
-                      {truncate(session.title, 28)}
-                    </span>
-                    <span className="session-meta">
-                      {session.message_count} 条 · {formatTime(session.updated_at)}
-                    </span>
-                  </button>
-                  <div className="session-tools">
                     <button
                       type="button"
-                      className="icon-btn"
-                      title="重命名"
-                      aria-label="重命名会话"
-                      disabled={agent.busy}
+                      className="session-main"
                       onClick={() => {
-                        const title = window.prompt("会话名称", session.title);
-                        if (title !== null) {
-                          agent
-                            .renameSession(session.id, title)
-                            .catch(() => undefined);
-                        }
+                        agent.selectSession(session.id).catch(() => undefined);
+                        navigate({ kind: "chat" });
                       }}
                     >
-                      <Icon name="pencil" size={14} />
+                      <span className="session-title-row">
+                        {running ? (
+                          <span className="session-running" aria-hidden="true">
+                            <span className="session-running-spinner" />
+                          </span>
+                        ) : null}
+                        <span className="session-title">
+                          {truncate(session.title, 28)}
+                        </span>
+                      </span>
+                      <span className="session-meta">
+                        {running ? "运行中 · " : ""}
+                        {session.message_count} 条 ·{" "}
+                        {formatTime(session.updated_at)}
+                      </span>
                     </button>
-                    <button
-                      type="button"
-                      className="icon-btn danger"
-                      title="删除"
-                      aria-label="删除会话"
-                      disabled={agent.busy}
-                      onClick={() => {
-                        if (window.confirm(`删除会话「${session.title}」？`)) {
-                          agent.deleteSession(session.id).catch(() => undefined);
-                        }
-                      }}
-                    >
-                      <Icon name="trash" size={14} />
-                    </button>
+                    <div className="session-tools">
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title="重命名"
+                        aria-label="重命名会话"
+                        disabled={agent.busy}
+                        onClick={() => {
+                          const title = window.prompt("会话名称", session.title);
+                          if (title !== null) {
+                            agent
+                              .renameSession(session.id, title)
+                              .catch(() => undefined);
+                          }
+                        }}
+                      >
+                        <Icon name="pencil" size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn danger"
+                        title="删除"
+                        aria-label="删除会话"
+                        disabled={agent.busy}
+                        onClick={() => {
+                          if (window.confirm(`删除会话「${session.title}」？`)) {
+                            agent.deleteSession(session.id).catch(() => undefined);
+                          }
+                        }}
+                      >
+                        <Icon name="trash" size={14} />
+                      </button>
+                    </div>
                   </div>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
 
