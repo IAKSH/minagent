@@ -93,6 +93,10 @@ impl Tool for RunCommandTool {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        // GUI 进程没有宿主控制台；在 Windows 上直接启动 cmd.exe 等控制台程序
+        // 会为它新建一个空白终端窗口，这里显式禁止创建。
+        #[cfg(windows)]
+        process.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         if resolved.clear_env {
             process.env_clear();
         }

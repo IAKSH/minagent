@@ -39,6 +39,8 @@ impl StdioTransport {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
+        #[cfg(windows)]
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         for (key, value) in &config.env {
             command.env(key, value);
         }
@@ -176,4 +178,3 @@ impl Drop for StdioTransport {
         }
     }
 }
-

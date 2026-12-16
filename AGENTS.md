@@ -231,6 +231,9 @@ CI=true pnpm tauri android build --debug --apk
 - 目前只有 `RunCommandTool` 使用实时通道。它用两个读取任务分别消费 stdout/stderr 管道：
   原始字节仍完整收集以生成与以前一致的最终 `ToolOutput`；实时文本按 16 KB 或 50 ms 批量推送，
   跨分块的 UTF-8 用增量解码器处理。取消/超时会杀掉子进程、中止读取任务并返回原错误语义。
+- Windows 上 `RunCommandTool` 与 MCP stdio 启动子进程时都设置 `CREATE_NO_WINDOW`
+  （`0x08000000`），否则 GUI 进程（`windows_subsystem = "windows"`）没有宿主控制台，
+  启动 `cmd.exe` 等控制台程序会弹出空白终端窗口。
 - 实时输出只存在于 `LiveTool` 前端状态，不写入 `Session.messages`；`tool_finished` 用最终
   `output` 覆盖，`turn_finished` 清空。前端只保留最近 20,000 字符，`ToolCard` 运行中显示
   「实时输出」并只渲染尾部 8,000 字符；读取面板默认自动跟随底部，用户上滚后暂停。MCP、插件、
