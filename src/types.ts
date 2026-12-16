@@ -6,6 +6,8 @@ export interface ToolCall {
   arguments: string;
 }
 
+export type ToolStream = "stdout" | "stderr";
+
 export interface Attachment {
   id: string;
   name: string;
@@ -303,6 +305,7 @@ export type AgentEvent =
   | { type: "reasoning_delta"; text: string }
   | { type: "assistant_message"; message: Message }
   | { type: "tool_started"; id: string; name: string; args: unknown }
+  | { type: "tool_output_delta"; id: string; stream: ToolStream; text: string }
   | {
       type: "tool_finished";
       id: string;

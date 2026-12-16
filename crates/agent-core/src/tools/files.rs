@@ -221,6 +221,7 @@ mod tests {
             skills: Vec::new(),
             shell_launcher: None,
             shell_error: None,
+            live_output: None,
         }
     }
 

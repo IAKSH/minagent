@@ -20,7 +20,7 @@ use crate::runtime::SessionRuntime;
 use crate::session::{CompactionRecord, Message, Session, SessionView, ToolCall};
 use crate::skills::Skill;
 use crate::thinking::ThinkingSplitter;
-use crate::tools::{ToolCtx, ToolRegistry};
+use crate::tools::{ToolCtx, ToolOutputStream, ToolRegistry};
 
 const CONTINUATION_PROMPT: &str = "[系统提示] 上一条 assistant 回复在网络中断时被截断。\
 请从上一条回复停下的位置继续完成，不要重复已经输出的内容；如果正文已经结束，直接补充剩余结论。";
@@ -47,6 +47,11 @@ pub enum AgentEvent {
         id: String,
         name: String,
         args: Value,
+    },
+    ToolOutputDelta {
+        id: String,
+        stream: ToolOutputStream,
+        text: String,
     },
     ToolFinished {
         id: String,
@@ -223,6 +228,7 @@ impl Agent {
             skills: self.skills.clone(),
             shell_launcher,
             shell_error,
+            live_output: None,
         }
     }
 
@@ -444,8 +450,34 @@ impl Agent {
                 });
                 let started = Instant::now();
                 session.stats.tool_calls += 1;
-                let ctx = self.tool_ctx(session, &cancel);
-                let output = self.tools.call(&call.name, args, &ctx).await;
+                let mut ctx = self.tool_ctx(session, &cancel);
+                let (live_output, mut live_output_rx) = tokio::sync::mpsc::unbounded_channel();
+                ctx.live_output = Some(live_output);
+                let tool_future = self.tools.call(&call.name, args, &ctx);
+                tokio::pin!(tool_future);
+                let output = loop {
+                    tokio::select! {
+                        output = &mut tool_future => break output,
+                        Some(chunk) = live_output_rx.recv() => {
+                            if !chunk.text.is_empty() {
+                                sink.emit(AgentEvent::ToolOutputDelta {
+                                    id: call.id.clone(),
+                                    stream: chunk.stream,
+                                    text: chunk.text,
+                                });
+                            }
+                        }
+                    }
+                };
+                while let Ok(chunk) = live_output_rx.try_recv() {
+                    if !chunk.text.is_empty() {
+                        sink.emit(AgentEvent::ToolOutputDelta {
+                            id: call.id.clone(),
+                            stream: chunk.stream,
+                            text: chunk.text,
+                        });
+                    }
+                }
                 let duration_ms = started.elapsed().as_millis() as u64;
                 session.append_tool(&call.id, output.content.clone(), output.is_error);
                 sink.persist(session);
@@ -598,7 +630,7 @@ mod tests {
 
     use super::*;
     use crate::llm::{Completion, ToolSpec};
-    use crate::tools::{Tool, ToolOutput};
+    use crate::tools::{Tool, ToolOutput, ToolOutputChunk, ToolOutputStream};
 
     enum MockStep {
         Events(Vec<StreamEvent>),
@@ -682,6 +714,36 @@ mod tests {
 
         async fn call(&self, args: Value, _ctx: &ToolCtx) -> ToolOutput {
             ToolOutput::ok(format!("echoed {args}"))
+        }
+    }
+
+    struct StreamingTool;
+
+    #[async_trait::async_trait]
+    impl Tool for StreamingTool {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec {
+                name: "stream".to_string(),
+                description: "stream".to_string(),
+                parameters: json!({"type": "object"}),
+            }
+        }
+
+        async fn call(&self, _args: Value, ctx: &ToolCtx) -> ToolOutput {
+            let sender = ctx.live_output.as_ref().expect("live output sender");
+            sender
+                .send(ToolOutputChunk {
+                    stream: ToolOutputStream::Stdout,
+                    text: "first ".to_string(),
+                })
+                .unwrap();
+            sender
+                .send(ToolOutputChunk {
+                    stream: ToolOutputStream::Stderr,
+                    text: "second".to_string(),
+                })
+                .unwrap();
+            ToolOutput::ok("finished")
         }
     }
 
@@ -791,6 +853,79 @@ mod tests {
         assert!(events
             .iter()
             .any(|event| matches!(event, AgentEvent::ToolFinished { ok: true, .. })));
+    }
+
+    #[tokio::test]
+    async fn forwards_live_tool_output_before_finish() {
+        let llm = MockLlm::new(vec![
+            MockStep::Events(vec![
+                StreamEvent::ToolCallDelta {
+                    index: 0,
+                    id: Some("call_stream".to_string()),
+                    name: Some("stream".to_string()),
+                    arguments: Some("{}".to_string()),
+                },
+                StreamEvent::Finish("tool_calls".to_string()),
+                StreamEvent::Done,
+            ]),
+            MockStep::Events(vec![
+                StreamEvent::Text("done".to_string()),
+                StreamEvent::Done,
+            ]),
+        ]);
+        let mut agent = agent_with(llm, vec![Arc::new(StreamingTool)]);
+        let mut session = Session::new(workspace());
+        let (mut sink, events) = sink();
+        agent
+            .run_turn(
+                &mut session,
+                TurnInput::message("go"),
+                &mut sink,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+
+        let events = events.lock().unwrap();
+        let first = events
+            .iter()
+            .position(|event| {
+                matches!(
+                    event,
+                    AgentEvent::ToolOutputDelta {
+                        text,
+                        stream: ToolOutputStream::Stdout,
+                        ..
+                    } if text == "first "
+                )
+            })
+            .expect("stdout delta");
+        let second = events
+            .iter()
+            .position(|event| {
+                matches!(
+                    event,
+                    AgentEvent::ToolOutputDelta {
+                        text,
+                        stream: ToolOutputStream::Stderr,
+                        ..
+                    } if text == "second"
+                )
+            })
+            .expect("stderr delta");
+        let finished = events
+            .iter()
+            .position(|event| {
+                matches!(
+                    event,
+                    AgentEvent::ToolFinished { name, output, .. }
+                        if name == "stream" && output == "finished"
+                )
+            })
+            .expect("tool finished");
+        assert!(first < second);
+        assert!(second < finished);
+        assert_eq!(session.messages[2].content, "finished");
     }
 
     #[tokio::test]

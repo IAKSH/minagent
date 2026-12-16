@@ -8,13 +8,30 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use serde::Serialize;
 use serde_json::Value;
+use tokio::sync::mpsc::UnboundedSender;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::Config;
 use crate::llm::ToolSpec;
 use crate::runtime::ShellLauncher;
 use crate::skills::Skill;
+
+/// Streaming output source reported to the UI while a tool is running.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolOutputStream {
+    Stdout,
+    Stderr,
+}
+
+/// Incremental output emitted by a long-running tool.
+#[derive(Clone, Debug)]
+pub struct ToolOutputChunk {
+    pub stream: ToolOutputStream,
+    pub text: String,
+}
 
 #[derive(Clone)]
 pub struct ToolCtx {
@@ -27,6 +44,9 @@ pub struct ToolCtx {
     /// Set when the session explicitly requested a runtime that cannot be
     /// resolved; the shell tool must fail instead of silently using the host.
     pub shell_error: Option<String>,
+    /// Optional channel for live output. Only `run_command` emits chunks today;
+    /// tools that do not stream simply ignore it.
+    pub live_output: Option<UnboundedSender<ToolOutputChunk>>,
 }
 
 #[derive(Clone, Debug)]

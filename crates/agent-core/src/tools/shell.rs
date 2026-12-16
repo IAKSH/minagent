@@ -1,13 +1,19 @@
-use std::process::Stdio;
+use std::io;
+use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
+use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::sync::mpsc::UnboundedSender;
+use tokio::task::JoinHandle;
+use tokio::time::MissedTickBehavior;
 
 use crate::llm::ToolSpec;
 use crate::runtime::ShellCommand;
 use crate::tools::{
     arg_str, optional_str, optional_u64, resolve_path, truncate_output, Tool, ToolCtx, ToolOutput,
+    ToolOutputChunk, ToolOutputStream,
 };
 
 pub struct RunCommandTool;
@@ -94,29 +100,73 @@ impl Tool for RunCommandTool {
             process.env(key, value);
         }
 
-        let child = match process.spawn() {
+        let mut child = match process.spawn() {
             Ok(child) => child,
             Err(error) => {
                 return ToolOutput::err(format!("无法启动命令（{}）: {error}", resolved.program))
             }
         };
-        let wait = async move { child.wait_with_output().await };
+        let Some(stdout) = child.stdout.take() else {
+            let _ = child.kill().await;
+            return ToolOutput::err("无法读取命令的标准输出");
+        };
+        let Some(stderr) = child.stderr.take() else {
+            let _ = child.kill().await;
+            return ToolOutput::err("无法读取命令的标准错误");
+        };
+        let mut stdout_task = tokio::spawn(read_stream(
+            stdout,
+            ToolOutputStream::Stdout,
+            ctx.live_output.clone(),
+        ));
+        let mut stderr_task = tokio::spawn(read_stream(
+            stderr,
+            ToolOutputStream::Stderr,
+            ctx.live_output.clone(),
+        ));
 
-        let result = tokio::select! {
-            _ = ctx.cancel.cancelled() => {
+        enum WaitOutcome {
+            Finished(io::Result<(ExitStatus, Vec<u8>, Vec<u8>)>),
+            Canceled,
+            TimedOut,
+        }
+
+        let outcome = {
+            let wait = async {
+                let status = child.wait().await?;
+                let stdout = (&mut stdout_task).await.map_err(join_error)??;
+                let stderr = (&mut stderr_task).await.map_err(join_error)??;
+                Ok::<_, io::Error>((status, stdout, stderr))
+            };
+            tokio::select! {
+                _ = ctx.cancel.cancelled() => WaitOutcome::Canceled,
+                result = tokio::time::timeout(Duration::from_secs(timeout_secs), wait) => {
+                    match result {
+                        Err(_) => WaitOutcome::TimedOut,
+                        Ok(result) => WaitOutcome::Finished(result),
+                    }
+                }
+            }
+        };
+
+        let (status, stdout, stderr) = match outcome {
+            WaitOutcome::Finished(Ok(value)) => value,
+            WaitOutcome::Finished(Err(error)) => {
+                stop_process(child, stdout_task, stderr_task).await;
+                return ToolOutput::err(format!("命令执行失败: {error}"));
+            }
+            WaitOutcome::Canceled => {
+                stop_process(child, stdout_task, stderr_task).await;
                 return ToolOutput::err("命令已取消（子进程已终止）");
             }
-            result = tokio::time::timeout(Duration::from_secs(timeout_secs), wait) => result,
+            WaitOutcome::TimedOut => {
+                stop_process(child, stdout_task, stderr_task).await;
+                return ToolOutput::err(format!("命令超时（{timeout_secs}s），已终止"));
+            }
         };
 
-        let output = match result {
-            Ok(Ok(output)) => output,
-            Ok(Err(error)) => return ToolOutput::err(format!("命令执行失败: {error}")),
-            Err(_) => return ToolOutput::err(format!("命令超时（{timeout_secs}s），已终止")),
-        };
-
-        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+        let stdout = String::from_utf8_lossy(&stdout).to_string();
+        let stderr = String::from_utf8_lossy(&stderr).to_string();
         let mut text = String::new();
         if !stdout.trim().is_empty() {
             text.push_str("stdout:\n");
@@ -131,15 +181,136 @@ impl Tool for RunCommandTool {
         if text.is_empty() {
             text.push_str("（无输出）\n");
         }
-        text.push_str(&format!(
-            "exit_code: {}",
-            output.status.code().unwrap_or(-1)
-        ));
+        text.push_str(&format!("exit_code: {}", status.code().unwrap_or(-1)));
         ToolOutput {
             content: truncate_output(&text, ctx.max_output_chars),
-            is_error: !output.status.success(),
+            is_error: !status.success(),
         }
     }
+}
+
+fn join_error(error: tokio::task::JoinError) -> io::Error {
+    io::Error::new(io::ErrorKind::Other, error)
+}
+
+async fn stop_process(
+    mut child: tokio::process::Child,
+    stdout_task: JoinHandle<io::Result<Vec<u8>>>,
+    stderr_task: JoinHandle<io::Result<Vec<u8>>>,
+) {
+    let _ = child.kill().await;
+    stdout_task.abort();
+    stderr_task.abort();
+    let _ = stdout_task.await;
+    let _ = stderr_task.await;
+}
+
+const READ_BUFFER_BYTES: usize = 8192;
+const LIVE_BATCH_BYTES: usize = 16 * 1024;
+const LIVE_FLUSH_INTERVAL: Duration = Duration::from_millis(50);
+
+#[derive(Default)]
+struct Utf8StreamDecoder {
+    pending: Vec<u8>,
+}
+
+impl Utf8StreamDecoder {
+    fn push(&mut self, bytes: &[u8]) -> String {
+        let mut data = std::mem::take(&mut self.pending);
+        data.extend_from_slice(bytes);
+        let mut output = String::new();
+        loop {
+            if data.is_empty() {
+                break;
+            }
+            match std::str::from_utf8(&data) {
+                Ok(text) => {
+                    output.push_str(text);
+                    data.clear();
+                    break;
+                }
+                Err(error) => {
+                    let valid = error.valid_up_to();
+                    let invalid = error.error_len();
+                    if valid > 0 {
+                        output.push_str(
+                            std::str::from_utf8(&data[..valid]).expect("valid UTF-8 prefix"),
+                        );
+                        data.drain(..valid);
+                    }
+                    match invalid {
+                        Some(length) => {
+                            output.push('\u{FFFD}');
+                            data.drain(..length);
+                        }
+                        None => break,
+                    }
+                }
+            }
+        }
+        self.pending = data;
+        output
+    }
+
+    fn finish(&mut self) -> String {
+        if self.pending.is_empty() {
+            return String::new();
+        }
+        let text = String::from_utf8_lossy(&self.pending).into_owned();
+        self.pending.clear();
+        text
+    }
+}
+
+/// Read a pipe until EOF while optionally forwarding live chunks. The full
+/// byte stream is still returned so the final tool output is unchanged.
+async fn read_stream(
+    mut reader: impl AsyncRead + Unpin + Send + 'static,
+    stream: ToolOutputStream,
+    sender: Option<UnboundedSender<ToolOutputChunk>>,
+) -> io::Result<Vec<u8>> {
+    let mut collected = Vec::new();
+    let mut buffer = [0u8; READ_BUFFER_BYTES];
+    let mut decoder = Utf8StreamDecoder::default();
+    let mut pending = String::new();
+    let mut flush = tokio::time::interval(LIVE_FLUSH_INTERVAL);
+    flush.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    flush.tick().await;
+
+    loop {
+        tokio::select! {
+            read = reader.read(&mut buffer) => {
+                let n = read?;
+                if n == 0 {
+                    if let Some(sender) = sender.as_ref() {
+                        pending.push_str(&decoder.finish());
+                        let text = std::mem::take(&mut pending);
+                        if !text.is_empty() {
+                            let _ = sender.send(ToolOutputChunk { stream, text });
+                        }
+                    }
+                    break;
+                }
+                collected.extend_from_slice(&buffer[..n]);
+                if let Some(sender) = sender.as_ref() {
+                    pending.push_str(&decoder.push(&buffer[..n]));
+                    if pending.len() >= LIVE_BATCH_BYTES {
+                        let text = std::mem::take(&mut pending);
+                        let _ = sender.send(ToolOutputChunk { stream, text });
+                    }
+                }
+            }
+            _ = flush.tick(), if !pending.is_empty() => {
+                if let Some(sender) = sender.as_ref() {
+                    let text = std::mem::take(&mut pending);
+                    if !text.is_empty() {
+                        let _ = sender.send(ToolOutputChunk { stream, text });
+                    }
+                }
+            }
+        }
+    }
+    Ok(collected)
 }
 
 #[cfg(test)]
@@ -160,6 +331,7 @@ mod tests {
             skills: Vec::new(),
             shell_launcher: None,
             shell_error: None,
+            live_output: None,
         }
     }
 
@@ -242,5 +414,74 @@ mod tests {
             .await;
         assert!(output.is_error);
         assert!(output.content.contains("PRoot 环境不可用"));
+    }
+
+    #[test]
+    fn decodes_utf8_across_live_chunk_boundaries() {
+        let mut decoder = Utf8StreamDecoder::default();
+        let bytes = "a你".as_bytes();
+        assert_eq!(decoder.push(&bytes[..2]), "a");
+        assert_eq!(decoder.push(&bytes[2..3]), "");
+        assert_eq!(decoder.push(&bytes[3..]), "你");
+        assert_eq!(decoder.finish(), "");
+
+        assert_eq!(decoder.push(&[0x61, 0xFF]), "a\u{FFFD}");
+        assert_eq!(decoder.push(&[0xE4, 0xBD]), "");
+        assert_eq!(decoder.finish(), "\u{FFFD}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn streams_stdout_before_command_finishes() {
+        let workspace = std::env::temp_dir();
+        let mut context = ctx(&workspace);
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        context.live_output = Some(sender);
+        let cancel = context.cancel.clone();
+        let handle = tokio::spawn(async move {
+            RunCommandTool
+                .call(json!({"command": "printf live; sleep 5"}), &context)
+                .await
+        });
+        let chunk = tokio::time::timeout(Duration::from_secs(3), receiver.recv())
+            .await
+            .expect("live output should arrive before the command exits")
+            .expect("live output channel closed");
+        assert_eq!(chunk.stream, ToolOutputStream::Stdout);
+        assert_eq!(chunk.text, "live");
+        cancel.cancel();
+        let output = handle.await.unwrap();
+        assert!(output.is_error);
+        assert!(output.content.contains("已取消"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn streams_stderr_and_preserves_final_output() {
+        let workspace = std::env::temp_dir();
+        let mut context = ctx(&workspace);
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        context.live_output = Some(sender);
+        let output = RunCommandTool
+            .call(
+                json!({"command": "printf out; printf err >&2; exit 7"}),
+                &context,
+            )
+            .await;
+        assert!(output.is_error);
+        assert!(output.content.contains("stdout:\nout"));
+        assert!(output.content.contains("stderr:\nerr"));
+        assert!(output.content.contains("exit_code: 7"));
+
+        let mut stdout = String::new();
+        let mut stderr = String::new();
+        while let Ok(chunk) = receiver.try_recv() {
+            match chunk.stream {
+                ToolOutputStream::Stdout => stdout.push_str(&chunk.text),
+                ToolOutputStream::Stderr => stderr.push_str(&chunk.text),
+            }
+        }
+        assert!(stdout.contains("out"));
+        assert!(stderr.contains("err"));
     }
 }

@@ -10,8 +10,11 @@ import type {
   SessionEnvironment,
   ToastMessage,
 } from "../types";
+import { truncateOutputTail } from "./format";
 import { api, errorMessage, listenAgentEvents } from "./ipc";
 import { getAndroidNativeLibDir, syncNativeRunActive } from "./nativeChrome";
+
+const MAX_LIVE_OUTPUT_CHARS = 20_000;
 
 export interface LiveTool {
   id: string;
@@ -20,6 +23,13 @@ export interface LiveTool {
   running: boolean;
   ok?: boolean;
   output?: string;
+}
+
+function appendLiveOutput(tool: LiveTool, text: string): string {
+  return truncateOutputTail(
+    `${tool.output ?? ""}${text}`,
+    MAX_LIVE_OUTPUT_CHARS,
+  );
 }
 
 export interface AgentController {
@@ -180,6 +190,18 @@ export function useAgent(): AgentController {
             ...prev.filter((tool) => tool.id !== event.id),
             { id: event.id, name: event.name, args: event.args, running: true },
           ]);
+          break;
+        case "tool_output_delta":
+          setLiveTools((prev) =>
+            prev.map((tool) =>
+              tool.id === event.id && tool.running
+                ? {
+                    ...tool,
+                    output: appendLiveOutput(tool, event.text),
+                  }
+                : tool,
+            ),
+          );
           break;
         case "tool_finished":
           setLiveTools((prev) =>

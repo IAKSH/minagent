@@ -24,6 +24,17 @@ export function truncate(text: string, max = 120): string {
   return text.length <= max ? text : `${text.slice(0, max)}…`;
 }
 
+export const OUTPUT_TAIL_MARKER = "…（较早输出已省略）…\n";
+
+/** Keep the newest part of live output, never splitting a UTF-16 surrogate pair. */
+export function truncateOutputTail(text: string, max: number): string {
+  if (text.length <= max) return text;
+  let start = text.length - max;
+  const first = text.charCodeAt(start);
+  if (first >= 0xdc00 && first <= 0xdfff) start += 1;
+  return `${OUTPUT_TAIL_MARKER}${text.slice(start)}`;
+}
+
 export function parseArguments(raw: string): unknown {
   try {
     return JSON.parse(raw);

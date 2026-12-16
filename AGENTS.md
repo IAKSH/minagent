@@ -221,6 +221,21 @@ CI=true pnpm tauri android build --debug --apk
 - PRoot 不提供隔离；系统提示会说明 Linux `/etc`、`/usr`、`~` 与宿主文件工具不同、工作区路径相同、
   `cwd` 限制以及不是沙盒。MCP 仍是全局连接且不进入 PRoot；原生插件仍是 Android bionic 库。
 
+### 工具实时输出
+
+- `ToolCtx.live_output: Option<UnboundedSender<ToolOutputChunk>>` 是可选的实时输出通道；
+  `Agent::run_turn` 每次调用工具前建立通道，把 sender 放进 ctx，并在等待工具 future 的
+  `tokio::select!` 中把 `ToolOutputChunk { stream: stdout|stderr, text }` 转成
+  `AgentEvent::ToolOutputDelta`（JSON `tool_output_delta`）发给前端，工具结束后先 drain 再发
+  `ToolFinished`。新增 `ToolCtx` 字面量时必须补 `live_output: None`。
+- 目前只有 `RunCommandTool` 使用实时通道。它用两个读取任务分别消费 stdout/stderr 管道：
+  原始字节仍完整收集以生成与以前一致的最终 `ToolOutput`；实时文本按 16 KB 或 50 ms 批量推送，
+  跨分块的 UTF-8 用增量解码器处理。取消/超时会杀掉子进程、中止读取任务并返回原错误语义。
+- 实时输出只存在于 `LiveTool` 前端状态，不写入 `Session.messages`；`tool_finished` 用最终
+  `output` 覆盖，`turn_finished` 清空。前端只保留最近 20,000 字符，`ToolCard` 运行中显示
+  「实时输出」并只渲染尾部 8,000 字符；读取面板默认自动跟随底部，用户上滚后暂停。MCP、插件、
+  文件与联网工具尚未提供实时输出。
+
 ### 插件（原生）
 
 - manifest：`plugin.json`；库路径 `native/<linux|windows|android>/<arch>/...`。
