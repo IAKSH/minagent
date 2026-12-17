@@ -67,13 +67,26 @@ pnpm build           # 类型检查 + 前端构建
 pnpm tauri dev       # 开发运行（需要 GTK/WebKit 等系统依赖）
 ```
 
-`pnpm tauri build` 会先自动执行 `pnpm build`。三平台构建命令与产物：
+`pnpm tauri build` 会先自动执行 `pnpm build`。版本号由 `scripts/version.mjs` 统一解析：tag 构建使用去掉前导 `v` 的 SemVer tag（如 `v0.2.0` → `0.2.0`），无 tag 构建使用 `<基础版本>-dev.<commit 短哈希>`（如 `0.1.0-dev.c8534c0`）。`MINAGENT_BUILD_VERSION` 可覆盖版本，但必须是合法 SemVer。构建脚本通过 Tauri `--config` 注入版本，产物文件名也包含版本号；设置页「应用信息」显示同一版本。
+
+三平台构建命令与产物（`<profile>` 为 `release` 或 `debug`）：
 
 | 平台 | 构建命令 | 产物 |
 | --- | --- | --- |
-| Linux x86_64 | `bash scripts/package-linux.sh` | `dist-artifacts/minagent-linux-x86_64.tar.gz` |
-| Windows x86_64 | Windows 上 `pnpm tauri build --bundles nsis --no-sign`；或 Linux 上 `pnpm tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc --bundles nsis --no-sign` | `dist-artifacts/minagent-windows-x86_64-setup.exe`、`dist-artifacts/minagent-windows-x86_64-portable.zip`（整理步骤见 Windows 一节） |
-| Android debug APK | `bash scripts/android-build.sh` | `dist-artifacts/minagent-android-debug.apk` |
+| Linux x86_64 | `bash scripts/package-linux.sh [--debug]` | `dist-artifacts/minagent-<version>-linux-x86_64-<profile>.tar.gz` |
+| Windows x86_64 | Windows 上（Git Bash）`bash scripts/package-windows.sh [--debug]`；或 Linux 上交叉编译（见 Windows 一节） | `dist-artifacts/minagent-<version>-windows-x86_64-<profile>-setup.exe`、`dist-artifacts/minagent-<version>-windows-x86_64-<profile>-portable.zip` |
+| Android debug APK | `bash scripts/android-build.sh` | `dist-artifacts/minagent-<version>-android-universal-debug.apk` |
+
+脚本默认构建 release（Android 始终为 debug），CI 固定传 `--debug`。
+
+### GitHub Actions CI/CD
+
+`.github/workflows/build.yml` 在 push 分支、PR 和手动 `workflow_dispatch` 时并行构建 Linux、Windows、Android 三个平台的 **debug** 产物，并上传为 workflow artifacts；push 任意 tag 时额外校验版本并创建/更新 GitHub Release，上传同一组产物。
+
+- tag 必须是 SemVer（允许可选 `v` 前缀，如 `v0.2.0`、`0.2.0-rc.1`）；非 SemVer tag 会在版本解析阶段失败。
+- 非 tag 构建（分支、PR）使用 `<基础版本>-dev.<7 位 commit 哈希>`；GitHub Release 保留原始 tag 名。
+- 产物均为未签名 debug 构建：Windows 使用 `--no-sign`，Android 使用 debug 签名；不需要配置 Secrets。
+- 工作流缓存 pnpm store、Cargo、Gradle 与 PRoot 下载缓存；不缓存 `target`、`dist-artifacts` 和生成的 Android 工程。
 
 > 当前工作区已准备一套便携工具链（均被 `.gitignore` 忽略）：Linux 的 GTK/WebKit 开发头与库在 `tools/sysroot`；Android SDK/NDK/JDK 与 Rust 工具链在 `tools/`；Windows 交叉编译的 `cargo-xwin` 在 `.cargo-home/bin`，MSVC CRT/SDK 缓存在 `.cache/xwin`，NSIS 工具在 `.cache/win-tools`。换机器时按下面各节的前置依赖安装。
 
@@ -94,17 +107,19 @@ Debian/Ubuntu 对应包：`libwebkit2gtk-4.1-dev build-essential curl wget file 
 
 ```bash
 bash scripts/package-linux.sh
-# 产物：dist-artifacts/minagent-linux-x86_64.tar.gz
+# 产物：dist-artifacts/minagent-<version>-linux-x86_64-release.tar.gz
+# debug 包：bash scripts/package-linux.sh --debug
+# 产物：dist-artifacts/minagent-<version>-linux-x86_64-debug.tar.gz
 ```
 
-脚本执行 `pnpm tauri build --no-bundle`，把 `target/release/minagent`、`packaging/linux/run.sh` 与 README 打进 tarball。
+脚本通过 `scripts/version.mjs` 解析版本并写出 `.cache/build-version.json`，执行 `pnpm tauri build [--debug] --no-bundle --config .cache/build-version.json`，把 `target/<profile>/minagent`、`packaging/linux/run.sh` 与 README 打进以版本号命名的 tarball；包内顶层目录仍为 `minagent-linux-x86_64`。
 
 ### 预编译 Linux 测试包
 
 仓库生成的测试包（x86_64，动态链接系统 WebKitGTK/GTK）：
 
 ```bash
-tar -xzf dist-artifacts/minagent-linux-x86_64.tar.gz
+tar -xzf dist-artifacts/minagent-<version>-linux-x86_64-debug.tar.gz
 cd minagent-linux-x86_64
 ./run.sh
 ```
@@ -121,13 +136,17 @@ cd minagent-linux-x86_64
 
 需要 Visual Studio Build Tools（C++ 桌面开发）、Rust MSVC 工具链、Node/pnpm 与 WebView2 Runtime（Windows 10/11 通常自带）：
 
-```powershell
+在 Windows 的 Git Bash 中打包（默认 release，可加 `--debug`）：
+
+```bash
 pnpm install
-pnpm tauri build --bundles nsis --no-sign
+bash scripts/package-windows.sh --debug
 # 产物：
-# target/release/minagent.exe
-# target/release/bundle/nsis/MinAgent_0.1.0_x64-setup.exe
+# dist-artifacts/minagent-<version>-windows-x86_64-debug-setup.exe
+# dist-artifacts/minagent-<version>-windows-x86_64-debug-portable.zip
 ```
+
+脚本执行 `pnpm tauri build [--debug] --bundles nsis --no-sign --config .cache/build-version.json`，从 `target/<profile>/bundle/nsis/` 取 `MinAgent_<version>_x64-setup.exe`，并用 PowerShell `Compress-Archive` 生成便携 zip。`--no-sign` 跳过签名，Windows 可能显示 SmartScreen 提示。
 
 #### 从 Linux 交叉编译（可选）
 
@@ -153,18 +172,18 @@ pnpm tauri build \
 
 ```
 target/x86_64-pc-windows-msvc/release/minagent.exe
-target/x86_64-pc-windows-msvc/release/bundle/nsis/MinAgent_0.1.0_x64-setup.exe
+target/x86_64-pc-windows-msvc/release/bundle/nsis/MinAgent_<version>_x64-setup.exe
 ```
 
-整理到 `dist-artifacts/`（NSIS 安装包 + 便携 zip）：
+交叉编译默认使用 `tauri.conf.json` 的静态版本；如需注入版本，先执行 `node scripts/version.mjs --config-out .cache/build-version.json` 并在 `pnpm tauri build` 加 `--config .cache/build-version.json`。整理到 `dist-artifacts/`（NSIS 安装包 + 便携 zip）：
 
 ```bash
 mkdir -p dist-artifacts/minagent-windows-x86_64
 cp target/x86_64-pc-windows-msvc/release/minagent.exe dist-artifacts/minagent-windows-x86_64/
 cp packaging/windows/README-windows.md dist-artifacts/minagent-windows-x86_64/README.md
-cp target/x86_64-pc-windows-msvc/release/bundle/nsis/MinAgent_0.1.0_x64-setup.exe \
-  dist-artifacts/minagent-windows-x86_64-setup.exe
-(cd dist-artifacts && zip -qr minagent-windows-x86_64-portable.zip minagent-windows-x86_64)
+cp target/x86_64-pc-windows-msvc/release/bundle/nsis/MinAgent_<version>_x64-setup.exe \
+  dist-artifacts/minagent-<version>-windows-x86_64-release-setup.exe
+(cd dist-artifacts && zip -qr minagent-<version>-windows-x86_64-release-portable.zip minagent-windows-x86_64)
 ```
 
 便携版运行 `minagent.exe` 即可，需要 Windows 10/11 x64 与 WebView2 Runtime；Android PRoot 不支持 Windows，shell 工具使用 `cmd /C`。
@@ -179,10 +198,10 @@ cp target/x86_64-pc-windows-msvc/release/bundle/nsis/MinAgent_0.1.0_x64-setup.ex
 
 ```bash
 bash scripts/android-build.sh
-# 产物：dist-artifacts/minagent-android-debug.apk
+# 产物：dist-artifacts/minagent-<version>-android-universal-debug.apk
 ```
 
-脚本会：缺少 `src-tauri/gen/android` 时先执行 `CI=true pnpm tauri android init`；运行 `scripts/patch-android.sh` 写入 `MainActivity.kt`、`RunForegroundService.kt`、AndroidManifest 权限与 `useLegacyPackaging = true`；运行 `scripts/prepare-proot-android.sh` 准备 arm64 的 PRoot/loader/libtalloc/libandroid-shmem；用 `scripts/android-env.sh` 导出本地 `JAVA_HOME`、`ANDROID_HOME`、`NDK_HOME`、`RUSTUP_HOME`、`CARGO_HOME`、`GRADLE_USER_HOME`；最后执行 `CI=true pnpm tauri android build --debug --apk` 并复制 APK。原始 APK 位于 `src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk`。
+脚本会：source `scripts/android-env.sh` 导出本地 `JAVA_HOME`、`ANDROID_HOME`、`NDK_HOME`、`RUSTUP_HOME`、`CARGO_HOME`、`GRADLE_USER_HOME`；用 `scripts/version.mjs` 解析版本并写出 `.cache/build-version.json`；缺少 `src-tauri/gen/android` 时执行 `CI=true pnpm tauri android init --config .cache/build-version.json`；运行 `scripts/patch-android.sh` 写入 `MainActivity.kt`、`RunForegroundService.kt`、AndroidManifest 权限与 `useLegacyPackaging = true`；运行 `scripts/prepare-proot-android.sh` 准备 arm64 的 PRoot/loader/libtalloc/libandroid-shmem；最后执行 `CI=true pnpm tauri android build --debug --apk --config .cache/build-version.json` 并把 APK 复制为带版本号的文件名。版本会写入生成的 `tauri.properties`（`versionName` 为注入版本，`versionCode` 由 Tauri 按 `major.minor.patch` 推导）。原始 APK 位于 `src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk`。
 
 使用自己的 SDK/JDK 时，先导出变量再运行脚本（脚本优先使用外部 `ANDROID_HOME`/`JAVA_HOME`，未设置 `NDK_HOME` 时自动取 `$ANDROID_HOME/ndk/` 下的版本）：
 
@@ -197,9 +216,10 @@ ln -sfn android-37.0 "$ANDROID_HOME/platforms/android-37"
 unset ANDROID_SDK_HOME                    # 只保留 ANDROID_USER_HOME，避免 AGP 冲突
 
 # 首次：生成 android 工程
-CI=true pnpm tauri android init
+node scripts/version.mjs --config-out .cache/build-version.json
+CI=true pnpm tauri android init --config .cache/build-version.json
 
-# 打补丁并构建 debug APK（会复制到 dist-artifacts/minagent-android-debug.apk）
+# 打补丁并构建 debug APK（会复制到 dist-artifacts/minagent-<version>-android-universal-debug.apk）
 bash scripts/android-build.sh
 ```
 
@@ -571,7 +591,7 @@ MINAGENT_TEST_API_KEY=... MINAGENT_TEST_MODEL=qwen4-35b-a3b-balanced \
 cargo run -p minagent-core --example live_smoke
 ```
 
-Android debug APK 已在本地工具链验证：`dist-artifacts/minagent-android-debug.apk`（arm64-v8a / armeabi-v7a / x86 / x86_64，含 MCP 客户端；arm64-v8a 额外包含 PRoot 的 `libproot.so`、loader、libtalloc 与 libandroid-shmem）。PRoot 相关 Rust 测试覆盖了启动器参数、rootfs 解压/路径限制、真实 Alpine 下载安装；仍需要在 Android 真机上做运行时验收。
+Android debug APK 已在本地工具链验证（arm64-v8a / armeabi-v7a / x86 / x86_64，含 MCP 客户端；arm64-v8a 额外包含 PRoot 的 `libproot.so`、loader、libtalloc 与 libandroid-shmem），当前产物名为 `dist-artifacts/minagent-<version>-android-universal-debug.apk`。PRoot 相关 Rust 测试覆盖了启动器参数、rootfs 解压/路径限制、真实 Alpine 下载安装；仍需要在 Android 真机上做运行时验收。
 
 本仓库在无 GUI 的容器中完成：core/插件/MCP 单元与端到端测试、真实 dlopen 示例插件、前端类型检查与构建、Tauri 层 `cargo check`，产出 Android debug APK（四种 ABI）与 Linux x86_64 测试包；Linux 二进制已在 Xvfb + 软件渲染下实际启动并截图（见上）。真实桌面/GPU 环境仍建议你本机验收。
 

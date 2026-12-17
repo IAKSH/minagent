@@ -56,7 +56,8 @@ src/
   views/ components/  聊天、统计、设置、Skills、插件页、MCP 页
 examples/plugins/native-hello/  原生插件示例（Rust cdylib + plugin.json + index.js）
 packaging/linux/                Linux 测试包说明与 run.sh
-scripts/                        构建、插件交叉编译、PRoot 原生库准备、Tauri 无系统依赖检查、Linux 打包
+packaging/windows/              Windows 便携版说明
+scripts/                        版本解析、构建与打包、插件交叉编译、PRoot 原生库准备、Tauri 无系统依赖检查
 ```
 
 数据流：
@@ -131,7 +132,16 @@ Linux 测试包（需要 GTK/WebKit 开发包，或使用本仓库 `tools/sysroo
 
 ```bash
 bash scripts/package-linux.sh
-# 产物：dist-artifacts/minagent-linux-x86_64.tar.gz
+# 产物：dist-artifacts/minagent-<version>-linux-x86_64-release.tar.gz
+# debug：bash scripts/package-linux.sh --debug
+```
+
+Windows 原生打包（Git Bash + MSVC；输出 NSIS 安装包与便携 zip）：
+
+```bash
+bash scripts/package-windows.sh --debug
+# 产物：dist-artifacts/minagent-<version>-windows-x86_64-debug-setup.exe
+#       dist-artifacts/minagent-<version>-windows-x86_64-debug-portable.zip
 ```
 
 Android（本机工具链在 `./tools/`，详见 README）：
@@ -141,11 +151,23 @@ Android（本机工具链在 `./tools/`，详见 README）：
 bash scripts/android-build.sh
 # 等价于：
 . scripts/android-env.sh
+node scripts/version.mjs --config-out .cache/build-version.json
+CI=true pnpm tauri android init --config .cache/build-version.json
 export CI=true CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_DEV_STRIP=debuginfo
 bash scripts/patch-android.sh
 bash scripts/prepare-proot-android.sh
-CI=true pnpm tauri android build --debug --apk
+CI=true pnpm tauri android build --debug --apk --config .cache/build-version.json
 ```
+
+版本号与 CI/CD：
+
+```bash
+node --test scripts/version.test.mjs   # 版本解析单测
+node scripts/version.mjs               # 输出 tag（去前导 v）或 <base>-dev.<sha7>
+```
+
+- 所有打包脚本共用 `scripts/version.mjs`，通过 Tauri `--config .cache/build-version.json` 注入版本（设置页/Windows 资源/Android versionName/安装包命名），产物名带版本号。`MINAGENT_BUILD_VERSION` 可覆盖（必须 SemVer）。
+- `.github/workflows/build.yml` 在 push 分支、PR、workflow_dispatch 构建 Linux/Windows/Android debug 产物并上传 artifacts；push tag 时校验 SemVer 并创建/更新 GitHub Release。Windows/Android 为未签名 debug 构建，无需 Secrets。
 
 ## 已知环境/平台坑
 

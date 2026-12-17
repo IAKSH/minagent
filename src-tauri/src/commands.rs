@@ -527,10 +527,10 @@ pub async fn test_web_search(mut config: WebConfig, query: String) -> ApiResult<
 }
 
 #[tauri::command]
-pub fn app_info(state: State<'_, AppState>) -> AppInfo {
+pub fn app_info(app: AppHandle, state: State<'_, AppState>) -> AppInfo {
     let config = config_of(&state);
     AppInfo {
-        version: env!("CARGO_PKG_VERSION").to_string(),
+        version: app.package_info().version.to_string(),
         platform: std::env::consts::OS.to_string(),
         arch: std::env::consts::ARCH.to_string(),
         config_dir: state.paths.config_dir.display().to_string(),

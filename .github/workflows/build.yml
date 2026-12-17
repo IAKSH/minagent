@@ -1,0 +1,216 @@
+name: Build
+
+on:
+  push:
+    branches:
+      - "**"
+    tags:
+      - "**"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+env:
+  NODE_VERSION: "24"
+  PNPM_VERSION: "11.28.5"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Resolve build version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(node scripts/version.mjs)"
+          echo "Resolved version: $VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+  linux:
+    needs: version
+    runs-on: ubuntu-24.04
+    env:
+      MINAGENT_BUILD_VERSION: ${{ needs.version.outputs.version }}
+      CARGO_HOME: ${{ github.workspace }}/.cargo-home
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential curl wget file pkg-config \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+            librsvg2-dev libxdo-dev libssl-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "."
+      - run: pnpm install --frozen-lockfile
+      - name: Build Linux debug tarball
+        run: bash scripts/package-linux.sh --debug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: minagent-${{ needs.version.outputs.version }}-linux-x86_64-debug
+          path: dist-artifacts/minagent-${{ needs.version.outputs.version }}-linux-x86_64-debug.tar.gz
+          if-no-files-found: error
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    env:
+      MINAGENT_BUILD_VERSION: ${{ needs.version.outputs.version }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "."
+      - name: Install frontend dependencies
+        shell: pwsh
+        run: pnpm install --frozen-lockfile
+      - name: Build Windows debug installer and portable zip
+        run: bash scripts/package-windows.sh --debug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: minagent-${{ needs.version.outputs.version }}-windows-x86_64-debug
+          path: |
+            dist-artifacts/minagent-${{ needs.version.outputs.version }}-windows-x86_64-debug-setup.exe
+            dist-artifacts/minagent-${{ needs.version.outputs.version }}-windows-x86_64-debug-portable.zip
+          if-no-files-found: error
+
+  android:
+    needs: version
+    runs-on: ubuntu-24.04
+    env:
+      MINAGENT_BUILD_VERSION: ${{ needs.version.outputs.version }}
+      CARGO_HOME: ${{ github.workspace }}/.cargo-home
+      ANDROID_HOME: ${{ github.workspace }}/.cache/android-sdk
+      ANDROID_SDK_ROOT: ${{ github.workspace }}/.cache/android-sdk
+      ANDROID_USER_HOME: ${{ github.workspace }}/.cache/android-user-home
+      GRADLE_USER_HOME: ${{ github.workspace }}/.cache/gradle
+      NDK_HOME: ${{ github.workspace }}/.cache/android-sdk/ndk/29.0.13846066
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+      - name: Install Android build tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y patchelf unzip xz-utils binutils curl ca-certificates
+      - name: Install Android SDK and NDK
+        working-directory: .
+        run: |
+          set -euo pipefail
+          SDK="$ANDROID_HOME"
+          mkdir -p "$SDK/cmdline-tools"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/cmdline-tools.zip" \
+            "https://dl.google.com/android/repository/commandlinetools-linux-17093898_latest.zip"
+          rm -rf "$RUNNER_TEMP/cmdline-tools"
+          unzip -q "$RUNNER_TEMP/cmdline-tools.zip" -d "$RUNNER_TEMP/cmdline-tools"
+          rm -rf "$SDK/cmdline-tools/latest"
+          mv "$RUNNER_TEMP/cmdline-tools/cmdline-tools" "$SDK/cmdline-tools/latest"
+          export PATH="$SDK/cmdline-tools/latest/bin:$SDK/platform-tools:$PATH"
+          { yes || true; } | sdkmanager --sdk_root="$SDK" --licenses >/dev/null
+          sdkmanager --sdk_root="$SDK" \
+            "platform-tools" "platforms;android-37.0" "build-tools;37.0.0" "ndk;29.0.13846066"
+          ln -sfn android-37.0 "$SDK/platforms/android-37"
+          mkdir -p "$ANDROID_USER_HOME"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "."
+      - uses: actions/cache@v4
+        with:
+          path: .cache/gradle
+          key: gradle-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+      - uses: actions/cache@v4
+        with:
+          path: tools/proot-android
+          key: proot-android-${{ runner.os }}-${{ hashFiles('scripts/prepare-proot-android.sh') }}
+      - run: pnpm install --frozen-lockfile
+      - name: Build Android debug APK
+        run: bash scripts/android-build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: minagent-${{ needs.version.outputs.version }}-android-universal-debug
+          path: dist-artifacts/minagent-${{ needs.version.outputs.version }}-android-universal-debug.apk
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [version, linux, windows, android]
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          ls -la release-assets
+          NOTES="$RUNNER_TEMP/release-notes.md"
+          cat > "$NOTES" <<EOF
+          MinAgent debug 构建（未签名）。
+
+          - 版本: $VERSION
+          - 标签: $TAG
+          - 平台: Linux x86_64 / Windows x86_64 / Android universal (debug)
+
+          Windows 安装包未签名，可能触发 SmartScreen 提示；Android 使用 debug 签名。
+          EOF
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            gh release create "$TAG" release-assets/* --title "$TAG" --notes-file "$NOTES"
+          fi

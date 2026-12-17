@@ -277,7 +277,7 @@ impl PluginManager {
                 config_dir: self.paths.config_dir.display().to_string(),
                 data_dir: self.paths.data_dir.display().to_string(),
                 workspace: self.paths.workspace.display().to_string(),
-                app_version: env!("CARGO_PKG_VERSION").to_string(),
+                app_version: self.app.package_info().version.to_string(),
                 platform: std::env::consts::OS.to_string(),
                 arch: std::env::consts::ARCH.to_string(),
             };
