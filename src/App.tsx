@@ -16,6 +16,21 @@ import SettingsView from "./views/SettingsView";
 import SkillsView from "./views/SkillsView";
 import type { ToastMessage, View } from "./types";
 
+const SIDEBAR_COLLAPSED_KEY = "minagent.sidebar-collapsed";
+const MOBILE_SIDEBAR_QUERY = "(max-width: 900px)";
+
+function readSidebarCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function isMobileSidebar(): boolean {
+  return window.matchMedia(MOBILE_SIDEBAR_QUERY).matches;
+}
+
 export default function App() {
   const agent = useAgent();
   const plugins = usePlugins();
@@ -24,7 +39,19 @@ export default function App() {
   const theme = useTheme();
   const [view, setView] = useState<View>({ kind: "chat" });
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(readSidebarCollapsed);
   const [toast, setToast] = useState<ToastMessage | null>(null);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        SIDEBAR_COLLAPSED_KEY,
+        sidebarCollapsed ? "1" : "0",
+      );
+    } catch {
+      // 存储不可用时只影响下次启动的偏好恢复，不影响本次折叠。
+    }
+  }, [sidebarCollapsed]);
 
   useEffect(() => {
     if (agent.notice) setToast(agent.notice);
@@ -44,7 +71,14 @@ export default function App() {
     setView(next);
     setSidebarOpen(false);
   };
-  const openSidebar = () => setSidebarOpen(true);
+  const openSidebar = () => {
+    if (isMobileSidebar()) setSidebarOpen(true);
+    else setSidebarCollapsed(false);
+  };
+  const closeSidebar = () => {
+    if (isMobileSidebar()) setSidebarOpen(false);
+    else setSidebarCollapsed(true);
+  };
 
   // Android 返回键：先关闭抽屉/回到聊天页，都没有可关的再由原生层退出。
   useEffect(() => {
@@ -62,14 +96,17 @@ export default function App() {
   }, [sidebarOpen, view]);
 
   return (
-    <div className="app-shell">
+    <div
+      className={`app-shell${sidebarCollapsed ? " sidebar-collapsed" : ""}`}
+    >
       <Sidebar
         agent={agent}
         plugins={plugins}
         view={view}
         navigate={navigate}
         open={sidebarOpen}
-        onClose={() => setSidebarOpen(false)}
+        onClose={closeSidebar}
+        onCollapse={closeSidebar}
         theme={theme.theme}
         onToggleTheme={theme.toggleTheme}
       />

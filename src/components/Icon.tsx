@@ -25,7 +25,8 @@ export type IconName =
   | "terminal"
   | "book"
   | "paperclip"
-  | "file";
+  | "file"
+  | "panel-left";
 
 const paths: Record<IconName, ReactNode> = {
   chat: (
@@ -129,6 +130,12 @@ const paths: Record<IconName, ReactNode> = {
     <>
       <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5Z" />
       <path d="M14 3v5h5" />
+    </>
+  ),
+  "panel-left": (
+    <>
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="M9 4v16" />
     </>
   ),
 };

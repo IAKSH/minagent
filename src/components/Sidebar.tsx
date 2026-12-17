@@ -16,6 +16,7 @@ interface Props {
   navigate: (view: View) => void;
   open: boolean;
   onClose: () => void;
+  onCollapse: () => void;
   theme: Theme;
   onToggleTheme: () => void;
 }
@@ -35,6 +36,7 @@ export default function Sidebar({
   navigate,
   open,
   onClose,
+  onCollapse,
   theme,
   onToggleTheme,
 }: Props) {
@@ -98,6 +100,15 @@ export default function Sidebar({
             <strong>MinAgent</strong>
             <small>本地 Agent 框架</small>
           </div>
+          <button
+            type="button"
+            className="icon-btn sidebar-collapse"
+            aria-label="折叠侧边栏"
+            title="折叠侧边栏"
+            onClick={onCollapse}
+          >
+            <Icon name="panel-left" size={16} />
+          </button>
           <button
             type="button"
             className="icon-btn sidebar-close"

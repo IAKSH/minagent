@@ -315,6 +315,11 @@ img {
   margin-left: auto;
 }
 
+.icon-btn.sidebar-collapse {
+  display: inline-grid;
+  margin-left: auto;
+}
+
 .new-chat {
   width: 100%;
   display: flex;
@@ -687,6 +692,18 @@ img {
 
 .icon-btn.menu-btn {
   display: none;
+}
+
+/* Desktop: the sidebar can be collapsed manually; the view header's menu
+   button then re-expands it. Under 900px the drawer rules take over. */
+@media (min-width: 901px) {
+  .app-shell.sidebar-collapsed .sidebar {
+    display: none;
+  }
+
+  .app-shell.sidebar-collapsed .icon-btn.menu-btn {
+    display: inline-grid;
+  }
 }
 
 /* ---------------------------------------------------------------- Buttons */
@@ -3208,6 +3225,10 @@ kbd {
 
   .icon-btn.menu-btn {
     display: inline-grid;
+  }
+
+  .icon-btn.sidebar-collapse {
+    display: none;
   }
 
   .messages {

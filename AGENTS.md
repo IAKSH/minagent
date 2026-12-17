@@ -306,6 +306,9 @@ node scripts/version.mjs               # 输出 tag（去前导 v）或 <base>-d
 - 移动端断点是 `max-width: 900px`：侧栏变为抽屉（有关闭按钮 + 左滑关闭），触控目标放大到
   40px 以上，输入框 16px，工具栏提示隐藏，表格横向滚动。交互调整集中在 `src/styles.css` 的
   responsive 区块；改布局时用 720px 宽的窗口在 Xvfb 里回归一次。
+- 桌面端侧边栏可手动折叠：侧栏头部按钮折叠（`sidebar-collapse`），折叠后各视图头部的
+  `.menu-btn` 用于展开；状态存 `localStorage["minagent.sidebar-collapsed"]`。900px 以下仍为
+  抽屉模式，`App.tsx` 用 `matchMedia` 区分两种模式。
 - Composer 在触屏（`pointer: coarse`）上 Enter 换行、由发送按钮提交；桌面保持 Enter 发送。
 - Android 返回键由 `MainActivity` 调 `window.__minagentBack()` 先交给页面：`src/lib/nativeChrome.ts`
   的 `registerBackHandler` 维护处理器栈，App 注册「关抽屉/回聊天页」，Lightbox 注册「关灯箱」；

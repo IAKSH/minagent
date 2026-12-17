@@ -145,6 +145,7 @@ export default function ChatView({
           type="button"
           className="icon-btn menu-btn"
           aria-label="打开侧边栏"
+          title="打开侧边栏"
           onClick={onOpenSidebar}
         >
           <Icon name="menu" size={18} />
