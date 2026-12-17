@@ -204,7 +204,7 @@ export default function SettingsView({
                     mode: "light",
                     icon: "sun",
                     name: "日间模式",
-                    desc: "暖白底色，适合白天与明亮环境",
+                    desc: "蓝白底色，适合白天与明亮环境",
                   },
                   {
                     mode: "dark",

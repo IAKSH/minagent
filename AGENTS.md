@@ -293,8 +293,11 @@ node scripts/version.mjs               # 输出 tag（去前导 v）或 <base>-d
 ### 前端 / UI 主题
 
 - 配色、字体、圆角、阴影全部走 `src/styles.css` 的 CSS 变量：`:root` 是日间主题
-  （暖白 + 赤陶色），`:root[data-theme="dark"]` 是夜间主题。组件样式只引用变量，
-  不要写死十六进制颜色。
+  （蓝白 + 钴蓝强调色），`:root[data-theme="dark"]` 是中性深灰夜间主题（蓝色强调）。
+  组件样式只引用变量，不要写死十六进制颜色。
+- 字体只用系统字体栈（`--font-sans` / `--font-serif` / `--font-mono`），不打包字体文件；
+  优先使用宽松协议的开源字体（Inter、Source Serif 4、JetBrains Mono、Noto 系列），
+  不引入 Anthropic 的 Styrene/Copernicus 等商业字体。
 - 主题状态在 `src/lib/useTheme.ts`：`initTheme()` 在 `main.tsx` 首屏渲染前应用；
   偏好存 `localStorage["minagent.theme"]`，未手动选择时跟随系统 `prefers-color-scheme`。
   设置页「外观」与侧边栏底部的 `ThemeToggle` 都是一键切换。

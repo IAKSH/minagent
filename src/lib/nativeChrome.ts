@@ -13,7 +13,7 @@ declare global {
 }
 
 const FALLBACK_BACKGROUND: Record<"light" | "dark", string> = {
-  light: "#faf9f5",
+  light: "#f4f8fd",
   dark: "#262624",
 };
 

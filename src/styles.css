@@ -1,75 +1,80 @@
 /* ---------------------------------------------------------------------------
-   MinAgent — warm, terminal-flavoured UI inspired by Claude Code.
+   MinAgent — blue-and-white UI.
 
-   Two themes share one token contract. `:root` holds the light ("normal")
-   palette; `:root[data-theme="dark"]` overrides it with the night palette.
-   Components only ever reference tokens, never raw colours.
+   Two themes share one token contract. `:root` holds the light palette
+   (white / ice-blue surfaces with a cobalt accent); `:root[data-theme="dark"]`
+   overrides it with a neutral charcoal night palette with the same blue accent
+   family. Components only ever reference tokens, never raw colours.
+
+   Typography uses system font stacks only: no bundled font files and no
+   Anthropic fonts. The preferred families (Inter, Source Serif 4, JetBrains
+   Mono, Noto) are all under permissive open-source licenses.
    ------------------------------------------------------------------------- */
 
 :root {
   color-scheme: light;
 
   /* Surfaces */
-  --bg: #faf9f5;
-  --bg-soft: #f1efe7;
+  --bg: #f4f8fd;
+  --bg-soft: #eaf1fa;
   --panel: #ffffff;
-  --panel-2: #f4f1ea;
-  --panel-3: #e9e5db;
-  --border: #e5e2d8;
-  --border-strong: #d5d1c4;
-  --header-bg: rgba(250, 249, 245, 0.88);
-  --overlay: rgba(31, 30, 29, 0.32);
+  --panel-2: #f1f6fc;
+  --panel-3: #e4edf8;
+  --border: #d9e5f2;
+  --border-strong: #c1d2e6;
+  --header-bg: rgba(244, 248, 253, 0.88);
+  --overlay: rgba(10, 20, 36, 0.34);
 
   /* Text */
-  --text: #1f1e1d;
-  --text-strong: #141312;
-  --muted: #6c6a63;
-  --faint: #7b786e;
-  --on-accent: #fff9f4;
+  --text: #162234;
+  --text-strong: #0a1628;
+  --muted: #4f5f74;
+  --faint: #5f7086;
+  --on-accent: #ffffff;
 
   /* Brand */
-  --accent: #b4532f;
-  --accent-hover: #9f4727;
-  --accent-bright: #c96442;
-  --accent-soft: #f6e7df;
-  --accent-border: #e7c5b4;
-  --accent-ink: #8c3e22;
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-bright: #3b82f6;
+  --accent-soft: #e4eeff;
+  --accent-border: #b9d2f8;
+  --accent-ink: #1746a6;
 
   /* Semantic */
-  --ok: #2e7d4f;
-  --ok-soft: #e4f0e8;
-  --ok-border: #b9d8c5;
-  --warn: #8a6200;
-  --warn-soft: #faf0d8;
-  --warn-border: #e6d2a2;
-  --danger: #b3342c;
-  --danger-soft: #f9e7e4;
-  --danger-border: #e8bdb7;
-  --tool: #a62d68;
-  --tool-soft: #f7e6ef;
+  --ok: #1e7a4c;
+  --ok-soft: #e0f2e8;
+  --ok-border: #b3dcc5;
+  --warn: #845800;
+  --warn-soft: #fbf1d8;
+  --warn-border: #e7d29f;
+  --danger: #b0232d;
+  --danger-soft: #fbe7e9;
+  --danger-border: #eebec2;
+  --tool: #0f766e;
+  --tool-soft: #dff2ef;
 
   /* Blocks */
-  --code-bg: #f3f0e8;
-  --user-bubble: #edeae1;
-  --user-bubble-text: #26241f;
-  --user-bubble-border: #e2ded2;
+  --code-bg: #edf3fa;
+  --user-bubble: #e1edfd;
+  --user-bubble-text: #132033;
+  --user-bubble-border: #c5d9f3;
 
   /* Effects */
-  --focus: rgba(180, 83, 47, 0.22);
-  --selection: #f1d5c7;
-  --scrollbar: #d9d5c9;
-  --scrollbar-hover: #c9c4b5;
-  --shadow: 0 1px 2px rgba(31, 30, 29, 0.04), 0 10px 30px rgba(31, 30, 29, 0.06);
-  --shadow-lg: 0 18px 48px rgba(31, 30, 29, 0.14);
+  --focus: rgba(37, 99, 235, 0.22);
+  --selection: #c9ddfc;
+  --scrollbar: #c6d5e8;
+  --scrollbar-hover: #adc2da;
+  --shadow: 0 1px 2px rgba(13, 28, 52, 0.05), 0 10px 30px rgba(13, 28, 52, 0.08);
+  --shadow-lg: 0 18px 48px rgba(8, 22, 46, 0.16);
   --switch-knob: #ffffff;
 
   /* Type */
-  --font-sans: "Inter", "SF Pro Text", "Adwaita Sans", "Noto Sans",
-    "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
-  --font-serif: "Iowan Old Style", "Palatino Linotype", "P052", "Noto Serif",
-    "Noto Serif CJK SC", "Songti SC", "SimSun", Georgia, serif;
-  --font-mono: "SFMono-Regular", "JetBrains Mono", "Cascadia Code",
-    "Adwaita Mono", "Noto Sans Mono", "Liberation Mono", ui-monospace, monospace;
+  --font-sans: "Inter", "Noto Sans", "Noto Sans CJK SC", "Source Han Sans SC",
+    "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  --font-serif: "Source Serif 4", "Noto Serif", "Noto Serif CJK SC",
+    "Source Han Serif SC", "Songti SC", "SimSun", Georgia, serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", "Noto Sans Mono",
+    "Noto Sans Mono CJK SC", "Liberation Mono", ui-monospace, monospace;
 
   --radius: 10px;
   font-family: var(--font-sans);
@@ -95,12 +100,12 @@
   --faint: #918e85;
   --on-accent: #1f1e1d;
 
-  --accent: #d97757;
-  --accent-hover: #e68a6b;
-  --accent-bright: #e89a7e;
-  --accent-soft: rgba(217, 119, 87, 0.14);
-  --accent-border: rgba(217, 119, 87, 0.38);
-  --accent-ink: #efb39b;
+  --accent: #68a6ff;
+  --accent-hover: #82b5ff;
+  --accent-bright: #97c4ff;
+  --accent-soft: rgba(92, 158, 255, 0.14);
+  --accent-border: rgba(92, 158, 255, 0.38);
+  --accent-ink: #a8c9ff;
 
   --ok: #74c793;
   --ok-soft: rgba(116, 199, 147, 0.12);
@@ -119,8 +124,8 @@
   --user-bubble-text: #f0eee6;
   --user-bubble-border: #41413c;
 
-  --focus: rgba(217, 119, 87, 0.3);
-  --selection: #5c3a2a;
+  --focus: rgba(92, 158, 255, 0.32);
+  --selection: #2c446b;
   --scrollbar: #4a4a44;
   --scrollbar-hover: #5a5a52;
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 14px 36px rgba(0, 0, 0, 0.32);
@@ -1300,7 +1305,7 @@ img {
   align-items: center;
   justify-content: center;
   padding: 32px;
-  background: rgba(14, 13, 12, 0.82);
+  background: rgba(7, 14, 27, 0.84);
   backdrop-filter: blur(3px);
 }
 
@@ -1323,13 +1328,13 @@ img {
   height: 34px;
   border: 1px solid rgba(255, 255, 255, 0.24);
   border-radius: 50%;
-  background: rgba(20, 19, 18, 0.5);
+  background: rgba(10, 20, 36, 0.55);
   color: #fff;
   cursor: pointer;
 }
 
 .media-lightbox-close:hover {
-  background: rgba(20, 19, 18, 0.75);
+  background: rgba(10, 20, 36, 0.8);
 }
 
 /* 用户气泡里的 Markdown 与助手消息保持同一套排版，但更紧凑。 */
@@ -2747,11 +2752,11 @@ kbd {
 }
 
 .theme-swatch.light {
-  --swatch-bg: #faf9f5;
-  --swatch-side: #f1efe7;
-  --swatch-border: #e5e2d8;
-  --swatch-line: #d8d4c8;
-  --swatch-accent: #c96442;
+  --swatch-bg: #f4f8fd;
+  --swatch-side: #eaf1fa;
+  --swatch-border: #d9e5f2;
+  --swatch-line: #c6d5e8;
+  --swatch-accent: #3b82f6;
 }
 
 .theme-swatch.dark {
@@ -2759,7 +2764,7 @@ kbd {
   --swatch-side: #1f1e1d;
   --swatch-border: #3b3b37;
   --swatch-line: #4c4c46;
-  --swatch-accent: #d97757;
+  --swatch-accent: #68a6ff;
 }
 
 .theme-swatch .swatch-side {
