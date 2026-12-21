@@ -5,6 +5,7 @@ use uuid::Uuid;
 use crate::attachment::Attachment;
 use crate::context::ContextStats;
 use crate::error::{Error, Result};
+use crate::model::{ModelSelection, ModelView};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -12,6 +13,7 @@ pub enum Role {
     User,
     Assistant,
     Tool,
+    System,
 }
 
 impl Role {
@@ -20,6 +22,7 @@ impl Role {
             Role::User => "user",
             Role::Assistant => "assistant",
             Role::Tool => "tool",
+            Role::System => "system",
         }
     }
 }
@@ -114,6 +117,12 @@ impl Message {
         message.hidden = true;
         message
     }
+
+    pub fn hidden_system(content: impl Into<String>) -> Self {
+        let mut message = Self::base(Role::System, content.into());
+        message.hidden = true;
+        message
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -171,6 +180,12 @@ pub struct Session {
     pub workspace: String,
     #[serde(default)]
     pub environment: SessionEnvironment,
+    /// Set once the model fields have been initialized. Old session files
+    /// deserialize this as false so the one-time model migration can run.
+    #[serde(default)]
+    pub model_state_initialized: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_selection: Option<ModelSelection>,
     #[serde(default)]
     pub messages: Vec<Message>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -193,7 +208,8 @@ pub struct SessionSummary {
 pub struct SessionView {
     #[serde(flatten)]
     pub session: Session,
-    pub context: ContextStats,
+    pub context: Option<ContextStats>,
+    pub model: ModelView,
 }
 
 impl Session {
@@ -206,6 +222,8 @@ impl Session {
             updated_at: now,
             workspace: workspace.into(),
             environment: SessionEnvironment::Native,
+            model_state_initialized: true,
+            model_selection: None,
             messages: Vec::new(),
             summary: None,
             compactions: Vec::new(),
@@ -292,6 +310,13 @@ impl Session {
         message
     }
 
+    pub fn append_hidden_system(&mut self, content: impl Into<String>) -> Message {
+        let message = Message::hidden_system(content);
+        self.messages.push(message.clone());
+        self.touch();
+        message
+    }
+
     pub fn append_tool(
         &mut self,
         tool_call_id: impl Into<String>,
@@ -307,9 +332,11 @@ impl Session {
     /// 丢弃尾部没有完整 tool 结果的 tool_calls 组（例如进程在工具执行期间被杀），
     /// 避免把不完整的工具调用历史发给模型。
     pub fn drop_incomplete_tail(&mut self) {
+        // 模型配置提示不能被当作普通尾部消息，否则会遮住未闭合的工具调用。
+        let notices = self.pop_trailing_system_notices();
         loop {
             let Some(last) = self.messages.last() else {
-                return;
+                break;
             };
             let last_is_tool = last.role == Role::Tool;
             let last_is_tool_calls = last.role == Role::Assistant && !last.tool_calls.is_empty();
@@ -319,7 +346,7 @@ impl Session {
                 continue;
             }
             if !last_is_tool {
-                return;
+                break;
             }
             let anchor = self.messages.iter().rposition(|message| {
                 message.role == Role::Assistant && !message.tool_calls.is_empty()
@@ -342,49 +369,73 @@ impl Session {
                 .filter_map(|message| message.tool_call_id.as_deref())
                 .collect();
             if expected.iter().all(|id| tool_ids.contains(id)) {
-                return;
+                break;
             }
             self.messages.truncate(anchor);
             self.touch();
         }
+        self.restore_system_notices(notices);
     }
 
     /// 重试前整理会话：保留已完成的 assistant / tool 结果，只丢弃尾部不完整的部分。
     /// 返回 `true` 表示尾部是被中断的 assistant 文本，调用方应追加续写提示后继续。
     pub fn retry_prepare(&mut self) -> Result<bool> {
-        self.drop_incomplete_tail();
-        loop {
-            let Some(last) = self.messages.last() else {
-                break;
-            };
-            if last.role != Role::Assistant {
-                break;
-            }
-            if last.tool_calls.is_empty() {
-                if last.interrupted {
-                    if let Some(message) = self.messages.last_mut() {
-                        message.interrupted = false;
-                    }
-                    self.touch();
-                    return Ok(true);
+        let notices = self.pop_trailing_system_notices();
+        let result = (|| -> Result<bool> {
+            self.drop_incomplete_tail();
+            loop {
+                let Some(last) = self.messages.last() else {
+                    break;
+                };
+                if last.role != Role::Assistant {
+                    break;
                 }
-                self.messages.pop();
-                self.touch();
-            } else {
-                // 没有紧跟 tool 结果的 assistant tool_calls 属于未完成的上一轮。
-                self.messages.pop();
-                self.touch();
+                if last.tool_calls.is_empty() {
+                    if last.interrupted {
+                        if let Some(message) = self.messages.last_mut() {
+                            message.interrupted = false;
+                        }
+                        self.touch();
+                        return Ok(true);
+                    }
+                    self.messages.pop();
+                    self.touch();
+                } else {
+                    // 没有紧跟 tool 结果的 assistant tool_calls 属于未完成的上一轮。
+                    self.messages.pop();
+                    self.touch();
+                }
+            }
+            if !self
+                .messages
+                .iter()
+                .any(|message| message.role == Role::User)
+            {
+                return Err(Error::Session("没有可重试的用户消息".to_string()));
+            }
+            self.touch();
+            Ok(false)
+        })();
+        self.restore_system_notices(notices);
+        result
+    }
+
+    fn pop_trailing_system_notices(&mut self) -> Vec<Message> {
+        let mut notices = Vec::new();
+        while matches!(
+            self.messages.last(),
+            Some(message) if message.role == Role::System && message.hidden
+        ) {
+            if let Some(message) = self.messages.pop() {
+                notices.push(message);
             }
         }
-        if !self
-            .messages
-            .iter()
-            .any(|message| message.role == Role::User)
-        {
-            return Err(Error::Session("没有可重试的用户消息".to_string()));
-        }
-        self.touch();
-        Ok(false)
+        notices
+    }
+
+    fn restore_system_notices(&mut self, mut notices: Vec<Message>) {
+        notices.reverse();
+        self.messages.extend(notices);
     }
 
     pub fn last_user_message(&self) -> Option<&Message> {
@@ -407,10 +458,11 @@ impl Session {
         }
     }
 
-    pub fn view(&self, context: ContextStats) -> SessionView {
+    pub fn view(&self, context: Option<ContextStats>, model: ModelView) -> SessionView {
         SessionView {
             session: self.clone(),
             context,
+            model,
         }
     }
 }
@@ -435,6 +487,47 @@ mod tests {
         session.append_tool("call_1", "ok", false);
         assert!(!session.retry_prepare().unwrap());
         assert_eq!(session.messages.len(), 3);
+    }
+
+    #[test]
+    fn retry_preserves_trailing_model_system_notices() {
+        let mut session = Session::new("/tmp");
+        session.append_user("hi".to_string());
+        session.append_hidden_system("model changed");
+        assert_eq!(
+            session
+                .messages
+                .iter()
+                .filter(|message| message.role == Role::System)
+                .count(),
+            1
+        );
+        assert!(!session.retry_prepare().unwrap());
+        assert_eq!(session.messages.len(), 2);
+        assert_eq!(session.messages[1].role, Role::System);
+        assert!(session.messages[1].hidden);
+    }
+
+    #[test]
+    fn notice_does_not_hide_incomplete_tool_tail() {
+        let mut session = Session::new("/tmp");
+        session.append_user("hi".to_string());
+        session.append_assistant(String::new(), None, vec![tool_call("call_1")]);
+        session.append_tool("call_1", "ok", false);
+        session.append_hidden_system("model changed");
+        session.retry_prepare().unwrap();
+        // Completed tool round remains, and the notice stays after it.
+        assert_eq!(session.messages.len(), 4);
+        assert_eq!(session.messages.last().unwrap().role, Role::System);
+
+        let mut incomplete = Session::new("/tmp");
+        incomplete.append_user("hi".to_string());
+        incomplete.append_assistant(String::new(), None, vec![tool_call("call_1")]);
+        incomplete.append_hidden_system("model changed");
+        incomplete.drop_incomplete_tail();
+        assert_eq!(incomplete.messages.len(), 2);
+        assert_eq!(incomplete.messages[0].role, Role::User);
+        assert_eq!(incomplete.messages[1].role, Role::System);
     }
 
     #[test]

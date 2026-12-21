@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 use crate::error::{Error, Result};
+use crate::model::ModelSelection;
 use crate::session::{Session, SessionEnvironment, SessionSummary};
 
 #[derive(Clone, Debug)]
@@ -91,6 +92,37 @@ impl SessionStore {
         let session = Session::new(workspace).with_environment(environment);
         self.save(&session)?;
         Ok(session)
+    }
+
+    /// Pin sessions written before model selection existed. This is an
+    /// idempotent upgrade step and does not add model-change notices.
+    pub fn migrate_model_selection(&self, selection: Option<ModelSelection>) -> Result<usize> {
+        let mut migrated = 0;
+        for entry in std::fs::read_dir(&self.dir)? {
+            let Ok(entry) = entry else { continue };
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                continue;
+            }
+            let mut session: Session = match std::fs::read_to_string(&path)
+                .map_err(Error::from)
+                .and_then(|text| serde_json::from_str::<Session>(&text).map_err(Error::from))
+            {
+                Ok(session) => session,
+                Err(error) => {
+                    eprintln!("skip corrupt session {:?}: {error}", path);
+                    continue;
+                }
+            };
+            if session.model_state_initialized {
+                continue;
+            }
+            session.model_selection = selection.clone();
+            session.model_state_initialized = true;
+            self.save(&session)?;
+            migrated += 1;
+        }
+        Ok(migrated)
     }
 
     /// Count persisted sessions that explicitly reference a PRoot environment.
@@ -185,6 +217,46 @@ mod tests {
         assert_eq!(store.environment_references("debian").unwrap(), 2);
         assert_eq!(store.environment_references("alpine").unwrap(), 1);
         assert_eq!(store.environment_references("unknown").unwrap(), 0);
+        std::fs::remove_dir_all(store.dir()).ok();
+    }
+
+    #[test]
+    fn migrates_model_selection_once_without_changing_initialized_sessions() {
+        let store = temp_store();
+        let mut legacy = serde_json::to_value(Session::new("/tmp/legacy")).unwrap();
+        let object = legacy.as_object_mut().unwrap();
+        object.remove("model_state_initialized");
+        object.remove("model_selection");
+        let legacy_id = legacy["id"].as_str().unwrap().to_string();
+        std::fs::write(store.dir().join(format!("{legacy_id}.json")), legacy.to_string()).unwrap();
+
+        let selection = ModelSelection {
+            provider_id: "provider".to_string(),
+            model_id: "model".to_string(),
+            reasoning_effort: None,
+        };
+        assert_eq!(
+            store.migrate_model_selection(Some(selection.clone())).unwrap(),
+            1
+        );
+        let migrated: Session = serde_json::from_str(
+            &std::fs::read_to_string(store.dir().join(format!("{legacy_id}.json"))).unwrap(),
+        )
+        .unwrap();
+        assert!(migrated.model_state_initialized);
+        assert_eq!(migrated.model_selection, Some(selection.clone()));
+
+        let other = ModelSelection {
+            provider_id: "other".to_string(),
+            model_id: "other".to_string(),
+            reasoning_effort: None,
+        };
+        assert_eq!(store.migrate_model_selection(Some(other)).unwrap(), 0);
+        let unchanged: Session = serde_json::from_str(
+            &std::fs::read_to_string(store.dir().join(format!("{legacy_id}.json"))).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(unchanged.model_selection, Some(selection));
         std::fs::remove_dir_all(store.dir()).ok();
     }
 }

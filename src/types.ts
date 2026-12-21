@@ -1,4 +1,4 @@
-export type Role = "user" | "assistant" | "tool";
+export type Role = "user" | "assistant" | "tool" | "system";
 
 export interface ToolCall {
   id: string;
@@ -55,6 +55,8 @@ export interface Session {
   updated_at: string;
   workspace: string;
   environment: SessionEnvironment;
+  model_state_initialized: boolean;
+  model_selection?: ModelSelection | null;
   messages: Message[];
   summary?: string | null;
   compactions: CompactionRecord[];
@@ -80,7 +82,8 @@ export interface ContextStats {
 }
 
 export interface SessionView extends Session {
-  context: ContextStats;
+  context: ContextStats | null;
+  model: ModelView;
 }
 
 export interface SessionSummary {
@@ -110,18 +113,48 @@ export interface ProotStatus {
 }
 
 export interface ProviderConfig {
+  id: string;
+  name: string;
   base_url: string;
   api_key: string;
+  models: ModelConfig[];
+}
+
+export interface ModelConfig {
+  id: string;
   model: string;
   temperature: number;
   max_output_tokens: number;
-  reasoning_effort: string | null;
+  context_window: number;
+  reasoning_effort: ReasoningEffort | null;
   extra_body: unknown;
   include_usage: boolean;
 }
 
+export type ReasoningEffort = "low" | "medium" | "high";
+
+export interface ModelRef {
+  provider_id: string;
+  model_id: string;
+}
+
+export interface ModelSelection {
+  provider_id: string;
+  model_id: string;
+  reasoning_effort: ReasoningEffort | null;
+}
+
+export interface ModelView {
+  provider_id: string | null;
+  model_id: string | null;
+  provider_name: string | null;
+  model: string | null;
+  reasoning_effort: ReasoningEffort | null;
+  available: boolean;
+  error: string | null;
+}
+
 export interface ContextConfig {
-  context_window: number;
   compression_threshold: number;
   keep_recent_messages: number;
   summary_max_tokens: number;
@@ -132,6 +165,7 @@ export interface AgentConfig {
   max_tool_output_chars: number;
   shell_timeout_secs: number;
   plugin_timeout_ms: number;
+  notify_model_changes: boolean;
 }
 
 export interface UiConfig {
@@ -152,7 +186,8 @@ export interface WebConfig {
 
 export interface Config {
   version: number;
-  provider: ProviderConfig;
+  providers: ProviderConfig[];
+  default_model: ModelRef | null;
   context: ContextConfig;
   agent: AgentConfig;
   ui: UiConfig;

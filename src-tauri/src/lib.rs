@@ -36,6 +36,9 @@ pub fn run() {
             };
             let paths = Paths::resolve(&handle, &config)?;
             let sessions = SessionStore::new(&paths.sessions_dir)?;
+            if let Err(error) = sessions.migrate_model_selection(config.default_selection()) {
+                eprintln!("迁移会话模型选择失败: {error}");
+            }
             #[cfg(not(target_os = "android"))]
             let media = minagent_core::MediaServer::start()?;
             let plugins = Arc::new(PluginManager::new(handle.clone(), paths.clone(), &config));
@@ -64,7 +67,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_config,
             commands::save_config,
-            commands::list_models,
+            commands::list_provider_models,
             commands::test_web_search,
             commands::app_info,
             commands::resolve_media_path,
@@ -72,6 +75,8 @@ pub fn run() {
             commands::get_session,
             commands::new_session,
             commands::update_session_setup,
+            commands::set_session_model,
+            commands::set_session_reasoning,
             commands::rename_session,
             commands::delete_session,
             commands::save_attachment,

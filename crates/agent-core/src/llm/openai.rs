@@ -6,7 +6,6 @@ use futures_util::StreamExt;
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
-use crate::config::ProviderConfig;
 use crate::error::{Error, Result};
 use crate::llm::sse::{parse_chunk, SseParser};
 use crate::llm::{ChatRequest, Completion, LlmClient, StreamEvent, ToolSpec, Usage};
@@ -19,7 +18,7 @@ pub struct OpenAiClient {
 }
 
 impl OpenAiClient {
-    pub fn new(config: &ProviderConfig) -> Result<Self> {
+    pub fn new(base_url: &str) -> Result<Self> {
         let http = reqwest::Client::builder()
             .user_agent("MinAgent/0.1")
             .connect_timeout(Duration::from_secs(30))
@@ -28,8 +27,8 @@ impl OpenAiClient {
             .map_err(|error| Error::Config(format!("创建 HTTP 客户端失败: {error}")))?;
         Ok(Self {
             http,
-            base_url: config.base_url.trim_end_matches('/').to_string(),
-            api_key: config.api_key.trim().to_string(),
+            base_url: base_url.trim().trim_end_matches('/').to_string(),
+            api_key: String::new(),
         })
     }
 
@@ -93,19 +92,30 @@ impl OpenAiClient {
             body["tools"] = Value::Array(tools);
             body["tool_choice"] = json!("auto");
         }
-        if let Some(effort) = &request.reasoning_effort {
-            if !effort.trim().is_empty() {
-                body["reasoning_effort"] = json!(effort.trim());
-            }
-        }
         if stream && request.include_usage {
             body["stream_options"] = json!({ "include_usage": true });
         }
         if let Some(extra) = &request.extra_body {
             if let Some(object) = extra.as_object() {
                 for (key, value) in object {
+                    if matches!(
+                        key.as_str(),
+                        "model"
+                            | "messages"
+                            | "stream"
+                            | "tools"
+                            | "tool_choice"
+                            | "stream_options"
+                    ) {
+                        continue;
+                    }
                     body[key] = value.clone();
                 }
+            }
+        }
+        if let Some(effort) = &request.reasoning_effort {
+            if !effort.trim().is_empty() {
+                body["reasoning_effort"] = json!(effort.trim());
             }
         }
         Ok(body)
@@ -243,7 +253,6 @@ impl LlmClient for OpenAiClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::ProviderConfig;
     use crate::llm::ApiMessage;
 
     fn request(tools: Vec<ToolSpec>) -> ChatRequest {
@@ -261,7 +270,7 @@ mod tests {
 
     #[test]
     fn builds_request_body() {
-        let client = OpenAiClient::new(&ProviderConfig::default()).unwrap();
+        let client = OpenAiClient::new("https://api.openai.com/v1").unwrap();
         let body = client
             .body(
                 &request(vec![ToolSpec {
@@ -278,6 +287,35 @@ mod tests {
         assert_eq!(body["reasoning_effort"], "low");
         assert_eq!(body["enable_thinking"], true);
         assert_eq!(body["max_tokens"], 100);
+    }
+
+    #[test]
+    fn explicit_reasoning_and_shape_fields_override_extra_body() {
+        let client = OpenAiClient::new("https://api.openai.com/v1").unwrap();
+        let mut request = request(Vec::new());
+        request.extra_body = Some(json!({
+            "reasoning_effort": "high",
+            "model": "injected",
+            "stream": false,
+            "messages": [],
+            "temperature": 0.9
+        }));
+        let body = client.body(&request, true).unwrap();
+        assert_eq!(body["reasoning_effort"], "low");
+        assert_eq!(body["model"], "test-model");
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["temperature"], 0.9);
+        assert_eq!(body["messages"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn unspecified_reasoning_allows_extra_body_default() {
+        let client = OpenAiClient::new("https://api.openai.com/v1").unwrap();
+        let mut request = request(Vec::new());
+        request.reasoning_effort = None;
+        request.extra_body = Some(json!({"reasoning_effort": "high"}));
+        let body = client.body(&request, false).unwrap();
+        assert_eq!(body["reasoning_effort"], "high");
     }
 
     #[test]

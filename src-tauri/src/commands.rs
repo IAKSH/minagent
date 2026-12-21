@@ -14,6 +14,7 @@ use minagent_core::agent::{Agent, RunOutcome, TurnInput, TurnSink};
 use minagent_core::attachment::{Attachment, MAX_ATTACHMENTS_PER_MESSAGE, MAX_ATTACHMENT_BYTES};
 use minagent_core::config::{validate_mcp_server, Config, McpServerConfig, WebConfig};
 use minagent_core::llm::openai::OpenAiClient;
+use minagent_core::model::{model_change_notice, ModelSelection, ReasoningEffort};
 use minagent_core::runtime::SessionRuntime;
 use minagent_core::session::{Session, SessionEnvironment, SessionView};
 use minagent_core::skills::{SkillInfo, SkillStore};
@@ -305,13 +306,15 @@ fn build_skills(paths: &Paths, config: &Config, plugins: &PluginManager) -> ApiR
 
 fn make_agent(
     config: Config,
+    model: minagent_core::model::ResolvedModel,
     skills: &SkillStore,
     tools: Vec<Arc<dyn Tool>>,
     runtime: Option<Arc<dyn SessionRuntime>>,
 ) -> ApiResult<Agent> {
-    let client = OpenAiClient::new(&config.provider)?.with_api_key(config.api_key());
+    let client = OpenAiClient::new(&model.base_url)?.with_api_key(model.api_key.clone());
     let mut agent = Agent::new(
         config,
+        model,
         Arc::new(client),
         ToolRegistry::new(tools),
         skills.enabled(),
@@ -341,8 +344,15 @@ fn view_for(
     mcp: &McpManager,
     session: &Session,
 ) -> ApiResult<SessionView> {
+    let model_view = config.model_view(session.model_selection.as_ref());
+    let Some(selection) = session.model_selection.as_ref() else {
+        return Ok(session.view(None, model_view));
+    };
+    let Ok(model) = config.resolve_model(selection) else {
+        return Ok(session.view(None, model_view));
+    };
     let tools = combined_tools(config, skills, plugins, mcp);
-    let agent = make_agent(config.clone(), skills, tools, None)?;
+    let agent = make_agent(config.clone(), model, skills, tools, None)?;
     Ok(agent.session_view(session))
 }
 
@@ -382,21 +392,29 @@ fn begin_run(app: &AppHandle, session_id: Uuid) -> ApiResult<RunSlot> {
 
 struct PreparedRun {
     config: Config,
+    model: minagent_core::model::ResolvedModel,
     sessions: SessionStore,
     skills: SkillStore,
     tools: Vec<Arc<dyn Tool>>,
     runtime: Arc<dyn SessionRuntime>,
 }
 
-fn prepare_run(app: &AppHandle) -> ApiResult<PreparedRun> {
+fn prepare_run(app: &AppHandle, session: &Session) -> ApiResult<PreparedRun> {
     let state = app.state::<AppState>();
     let config = config_of(&state);
-    config.validate_for_request()?;
+    let Some(selection) = session.model_selection.as_ref() else {
+        return Err(ApiError::new(
+            "model",
+            "当前会话尚未选择模型，请在输入框左下角选择模型",
+        ));
+    };
+    let model = config.validate_for_request(selection)?;
     let skills = build_skills(&state.paths, &config, &state.plugins)?;
     let tools = combined_tools(&config, &skills, &state.plugins, &state.mcp);
     let runtime: Arc<dyn SessionRuntime> = state.proot.clone();
     Ok(PreparedRun {
         config,
+        model,
         sessions: state.sessions.clone(),
         skills,
         tools,
@@ -410,15 +428,17 @@ async fn execute_run(
     input: RunInput,
     cancel: CancellationToken,
 ) -> ApiResult<RunOutcome> {
+    let sessions = app.state::<AppState>().sessions.clone();
+    let mut session = sessions.load(session_id)?;
     let PreparedRun {
         config,
+        model,
         sessions,
         skills,
         tools,
         runtime,
-    } = prepare_run(app)?;
-    let agent = make_agent(config, &skills, tools, Some(runtime))?;
-    let mut session = sessions.load(session_id)?;
+    } = prepare_run(app, &session)?;
+    let agent = make_agent(config, model, &skills, tools, Some(runtime))?;
     let mut sink = {
         let app_emit = app.clone();
         let save_sessions = sessions.clone();
@@ -490,6 +510,7 @@ pub fn get_config(state: State<'_, AppState>) -> Config {
 pub fn save_config(state: State<'_, AppState>, mut config: Config) -> ApiResult<Config> {
     config.normalize();
     config.validate_web().map_err(ApiError::from)?;
+    config.validate().map_err(ApiError::from)?;
     if let Some(workspace) = config.workspace.clone() {
         config.workspace = Some(validate_workspace_path(
             Path::new(&workspace),
@@ -505,10 +526,24 @@ pub fn save_config(state: State<'_, AppState>, mut config: Config) -> ApiResult<
 }
 
 #[tauri::command]
-pub async fn list_models(state: State<'_, AppState>) -> ApiResult<Vec<String>> {
-    let config = config_of(&state);
-    config.validate_for_request()?;
-    let client = OpenAiClient::new(&config.provider)?.with_api_key(config.api_key());
+pub async fn list_provider_models(
+    base_url: String,
+    api_key: Option<String>,
+) -> ApiResult<Vec<String>> {
+    let base_url = base_url.trim().trim_end_matches('/').to_string();
+    if !base_url.starts_with("http://") && !base_url.starts_with("https://") {
+        return Err(ApiError::new(
+            "config",
+            "Base URL 必须以 http:// 或 https:// 开头",
+        ));
+    }
+    let key = api_key.unwrap_or_default();
+    let key = if key.trim().is_empty() {
+        std::env::var("OPENAI_API_KEY").unwrap_or_default()
+    } else {
+        key
+    };
+    let client = OpenAiClient::new(&base_url)?.with_api_key(key);
     client.list_models().await.map_err(ApiError::from)
 }
 
@@ -698,9 +733,18 @@ pub fn new_session(
     let environment = environment.unwrap_or_default();
     validate_session_environment(&state, &environment)?;
     let workspace = resolve_workspace(&state, workspace.as_deref(), true)?;
-    let session = state
-        .sessions
-        .create_with_environment(workspace, environment)?;
+    let mut session = Session::new(workspace).with_environment(environment);
+    session.model_state_initialized = true;
+    session.model_selection = config.default_selection();
+    if config.agent.notify_model_changes {
+        if let Some(selection) = session.model_selection.as_ref() {
+            let model = config.model_view(Some(selection));
+            if let Some(notice) = model_change_notice(None, &model) {
+                session.append_hidden_system(notice);
+            }
+        }
+    }
+    state.sessions.save(&session)?;
     let skills = build_skills(&state.paths, &config, &state.plugins)?;
     view_for(&config, &skills, &state.plugins, &state.mcp, &session)
 }
@@ -720,7 +764,11 @@ pub fn update_session_setup(
         .lock_idle(id)
         .map_err(|_| ApiError::busy(id))?;
     let mut session = state.sessions.load(id)?;
-    if !session.messages.is_empty() {
+    if session
+        .messages
+        .iter()
+        .any(|message| message.role != minagent_core::session::Role::System)
+    {
         return Err(ApiError::new(
             "session",
             "会话已经开始，不能修改工作区或运行环境",
@@ -734,6 +782,77 @@ pub fn update_session_setup(
     let config = config_of(&state);
     let skills = build_skills(&state.paths, &config, &state.plugins)?;
     view_for(&config, &skills, &state.plugins, &state.mcp, &session)
+}
+
+fn view_session(state: &AppState, config: &Config, session: &Session) -> ApiResult<SessionView> {
+    let skills = build_skills(&state.paths, config, &state.plugins)?;
+    view_for(config, &skills, &state.plugins, &state.mcp, session)
+}
+
+#[tauri::command]
+pub fn set_session_model(
+    app: AppHandle,
+    session_id: String,
+    provider_id: String,
+    model_id: String,
+) -> ApiResult<SessionView> {
+    let id = parse_uuid(&session_id)?;
+    let state = app.state::<AppState>();
+    let _guard = state
+        .runs
+        .lock_idle(id)
+        .map_err(|_| ApiError::busy(id))?;
+    let config = config_of(&state);
+    let (_, model) = config
+        .find_provider_model(&provider_id, &model_id)
+        .ok_or_else(|| ApiError::new("model", "所选模型已不存在，请重新选择"))?;
+    let selection = ModelSelection {
+        provider_id,
+        model_id,
+        reasoning_effort: model.reasoning_effort,
+    };
+    let mut session = state.sessions.load(id)?;
+    minagent_core::model::apply_session_model_selection(&config, &mut session, selection);
+    state.sessions.save(&session)?;
+    view_session(&state, &config, &session)
+}
+
+#[tauri::command]
+pub fn set_session_reasoning(
+    app: AppHandle,
+    session_id: String,
+    reasoning_effort: Option<ReasoningEffort>,
+) -> ApiResult<SessionView> {
+    let id = parse_uuid(&session_id)?;
+    let state = app.state::<AppState>();
+    let _guard = state
+        .runs
+        .lock_idle(id)
+        .map_err(|_| ApiError::busy(id))?;
+    let config = config_of(&state);
+    let mut session = state.sessions.load(id)?;
+    let Some(current) = session.model_selection.clone() else {
+        return Err(ApiError::new(
+            "model",
+            "当前会话尚未选择模型，请先选择模型",
+        ));
+    };
+    if config
+        .find_provider_model(&current.provider_id, &current.model_id)
+        .is_none()
+    {
+        return Err(ApiError::new(
+            "model",
+            "当前选择的模型已不可用，请先重新选择模型",
+        ));
+    }
+    let selection = ModelSelection {
+        reasoning_effort,
+        ..current
+    };
+    minagent_core::model::apply_session_model_selection(&config, &mut session, selection);
+    state.sessions.save(&session)?;
+    view_session(&state, &config, &session)
 }
 
 #[tauri::command]
@@ -810,6 +929,19 @@ pub async fn save_attachment(
     .map_err(ApiError::from)
 }
 
+fn validate_session_model(state: &AppState, id: Uuid) -> ApiResult<()> {
+    let config = config_of(state);
+    let session = state.sessions.load(id)?;
+    let Some(selection) = session.model_selection.as_ref() else {
+        return Err(ApiError::new(
+            "model",
+            "当前会话尚未选择模型，请在输入框左下角选择模型",
+        ));
+    };
+    config.validate_for_request(selection)?;
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn send_message(
     app: AppHandle,
@@ -838,7 +970,7 @@ pub async fn send_message(
     }
     {
         let state = app.state::<AppState>();
-        config_of(&state).validate_for_request()?;
+        validate_session_model(&state, id)?;
     }
     let input = TurnInput::message_with_attachments(text, attachments);
     let slot = begin_run(&app, id)?;
@@ -851,7 +983,7 @@ pub async fn retry_turn(app: AppHandle, session_id: String) -> ApiResult<()> {
     let id = parse_uuid(&session_id)?;
     {
         let state = app.state::<AppState>();
-        config_of(&state).validate_for_request()?;
+        validate_session_model(&state, id)?;
     }
     let slot = begin_run(&app, id)?;
     spawn_run(app, id, RunInput::Turn(TurnInput::retry()), slot);
@@ -875,7 +1007,7 @@ pub async fn compact_session(app: AppHandle, session_id: String) -> ApiResult<()
     let id = parse_uuid(&session_id)?;
     {
         let state = app.state::<AppState>();
-        config_of(&state).validate_for_request()?;
+        validate_session_model(&state, id)?;
     }
     let slot = begin_run(&app, id)?;
     spawn_run(app, id, RunInput::Compact, slot);

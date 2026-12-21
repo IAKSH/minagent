@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { formatBytes } from "../lib/format";
 import Icon from "./Icon";
+import type { Config, ModelView, ReasoningEffort } from "../types";
 
 const MAX_FILES = 8;
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
@@ -14,23 +15,49 @@ interface PendingAttachment {
 
 interface Props {
   busy: boolean;
+  config: Config | null;
+  model: ModelView | null;
   onSend: (text: string, files: File[]) => Promise<void> | void;
   onStop: () => void;
+  onSetModel: (providerId: string, modelId: string) => Promise<void>;
+  onSetReasoning: (effort: ReasoningEffort | null) => Promise<void>;
+  onConfigure: () => void;
 }
 
 export default function Composer({
   busy,
+  config,
+  model,
   onSend,
   onStop,
+  onSetModel,
+  onSetReasoning,
+  onConfigure,
 }: Props) {
   const [text, setText] = useState("");
   const [pending, setPending] = useState<PendingAttachment[]>([]);
   const [warning, setWarning] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [selectionPending, setSelectionPending] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const previewUrlsRef = useRef<string[]>([]);
   const nextIdRef = useRef(1);
+  const modelReady = Boolean(model?.available);
+  const providerModels =
+    config?.providers.flatMap((provider) =>
+      provider.models.map((entry) => ({
+        providerId: provider.id,
+        providerName: provider.name,
+        modelId: entry.id,
+        label: entry.model,
+      })),
+    ) ?? [];
+  const hasModels = providerModels.length > 0;
+  const currentModelValue =
+    model?.available && model.provider_id && model.model_id
+      ? `${model.provider_id}/${model.model_id}`
+      : "";
 
   useEffect(() => {
     const element = inputRef.current;
@@ -102,6 +129,10 @@ export default function Composer({
     if (busy || submitting || (!trimmed && pending.length === 0)) {
       return;
     }
+    if (!modelReady) {
+      setWarning("请先在输入框左下角选择可用模型");
+      return;
+    }
     setSubmitting(true);
     setWarning(null);
     try {
@@ -120,6 +151,35 @@ export default function Composer({
 
   const pickFiles = () => {
     fileInputRef.current?.click();
+  };
+
+  const changeModel = async (value: string) => {
+    if (!value) return;
+    const separator = value.indexOf("/");
+    if (separator <= 0) return;
+    const providerId = value.slice(0, separator);
+    const modelId = value.slice(separator + 1);
+    setSelectionPending(true);
+    try {
+      await onSetModel(providerId, modelId);
+    } catch {
+      // 上层已展示错误，控件保持在后端确认的状态。
+    } finally {
+      setSelectionPending(false);
+    }
+  };
+
+  const changeReasoning = async (value: string) => {
+    setSelectionPending(true);
+    try {
+      await onSetReasoning(
+        value ? (value as ReasoningEffort) : null,
+      );
+    } catch {
+      // 上层已展示错误，控件保持在后端确认的状态。
+    } finally {
+      setSelectionPending(false);
+    }
   };
 
   return (
@@ -218,6 +278,60 @@ export default function Composer({
             >
               <Icon name="paperclip" size={16} />
             </button>
+            <div className="composer-model-controls">
+              <select
+                className="composer-select model-select"
+                aria-label="当前模型"
+                title={
+                  busy
+                    ? "当前会话运行中，结束或停止后才能切换模型"
+                    : model?.error ?? "切换当前会话使用的 Provider 与模型"
+                }
+                value={currentModelValue}
+                disabled={busy || selectionPending || !hasModels}
+                onChange={(event) => void changeModel(event.target.value)}
+              >
+                <option value="">
+                  {model?.error ?? (hasModels ? "选择模型" : "未配置模型")}
+                </option>
+                {config?.providers.map((provider) =>
+                  provider.models.length > 0 ? (
+                    <optgroup key={provider.id} label={provider.name}>
+                      {provider.models.map((entry) => (
+                        <option
+                          key={entry.id}
+                          value={`${provider.id}/${entry.id}`}
+                        >
+                          {entry.model || "未命名模型"}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ) : null,
+                )}
+              </select>
+              <select
+                className="composer-select reasoning-select"
+                aria-label="推理等级"
+                title="当前会话的推理等级，不指定时由服务商或 extra_body 决定"
+                value={model?.reasoning_effort ?? ""}
+                disabled={busy || selectionPending || !modelReady}
+                onChange={(event) => void changeReasoning(event.target.value)}
+              >
+                <option value="">推理：不指定</option>
+                <option value="low">推理：低</option>
+                <option value="medium">推理：中</option>
+                <option value="high">推理：高</option>
+              </select>
+              {!modelReady ? (
+                <button
+                  type="button"
+                  className="model-config-link"
+                  onClick={onConfigure}
+                >
+                  配置模型
+                </button>
+              ) : null}
+            </div>
             <div className="composer-hints">
               <span>
                 <kbd>⏎</kbd> 发送
@@ -248,6 +362,7 @@ export default function Composer({
                 onClick={() => void submit()}
                 disabled={
                   submitting ||
+                  !modelReady ||
                   (!text.trim() && pending.length === 0)
                 }
               >

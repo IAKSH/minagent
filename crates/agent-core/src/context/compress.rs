@@ -1,9 +1,10 @@
 use crate::config::Config;
 use crate::llm::{ApiMessage, ChatRequest};
+use crate::model::ResolvedModel;
 use crate::session::{Message, Role};
 
-pub fn should_compact(estimated: usize, config: &Config) -> bool {
-    estimated > crate::context::threshold_tokens(config)
+pub fn should_compact(estimated: usize, config: &Config, model: &ResolvedModel) -> bool {
+    estimated > crate::context::threshold_tokens(config, model)
 }
 
 /// Choose a prefix boundary that keeps the most recent messages while never
@@ -57,6 +58,7 @@ pub fn transcript(
             Role::User => "user",
             Role::Assistant => "assistant",
             Role::Tool => "tool",
+            Role::System => "system",
         };
         let content = truncate(&message.content, per_message_chars);
         let line = format!("[{role}] {content}\n\n");
@@ -69,10 +71,14 @@ pub fn transcript(
     output
 }
 
-pub fn compression_request(config: &Config, transcript: &str) -> ChatRequest {
+pub fn compression_request(
+    config: &Config,
+    model: &ResolvedModel,
+    transcript: &str,
+) -> ChatRequest {
     let system = "You compress conversation history for an autonomous agent. Rewrite the conversation into a compact, factual summary in the same language as the conversation. Preserve: user goals and constraints, decisions already made, file paths, commands executed and their key outputs, errors, pending tasks, and user preferences. Omit greetings, chit-chat and redundant detail. Output plain text only, no preamble, no markdown fences.".to_string();
     ChatRequest {
-        model: config.provider.model.clone(),
+        model: model.model.clone(),
         messages: vec![
             ApiMessage::system(system),
             ApiMessage::user(format!("Conversation:\n\n{transcript}")),
