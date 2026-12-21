@@ -16,6 +16,7 @@ use crate::config::Config;
 use crate::context::{self, compress, estimate};
 use crate::error::{Error, Result};
 use crate::llm::{ChatRequest, LlmClient, StreamEvent};
+use crate::model::ResolvedModel;
 use crate::runtime::SessionRuntime;
 use crate::session::{CompactionRecord, Message, Session, SessionView, ToolCall};
 use crate::skills::Skill;
@@ -151,6 +152,7 @@ impl TurnSink {
 #[derive(Clone)]
 pub struct Agent {
     pub config: Config,
+    pub model: ResolvedModel,
     pub llm: Arc<dyn LlmClient>,
     pub tools: ToolRegistry,
     pub skills: Vec<Skill>,
@@ -167,12 +169,14 @@ struct ToolCallAccum {
 impl Agent {
     pub fn new(
         config: Config,
+        model: ResolvedModel,
         llm: Arc<dyn LlmClient>,
         tools: ToolRegistry,
         skills: Vec<Skill>,
     ) -> Self {
         Self {
             config,
+            model,
             llm,
             tools,
             skills,
@@ -203,8 +207,17 @@ impl Agent {
 
     pub fn session_view(&self, session: &Session) -> SessionView {
         let system = self.system_prompt(session);
-        let context = context::stats_for(session, &self.config, &system, &self.tools.specs());
-        session.view(context)
+        let context = context::stats_for(
+            session,
+            &self.config,
+            &self.model,
+            &system,
+            &self.tools.specs(),
+        );
+        session.view(
+            Some(context),
+            crate::model::ModelView::from_resolved(&self.model),
+        )
     }
 
     fn tool_ctx(&self, session: &Session, cancel: &CancellationToken) -> ToolCtx {
@@ -283,14 +296,17 @@ impl Agent {
 
             let system = self.system_prompt(session);
             let request = ChatRequest {
-                model: self.config.provider.model.clone(),
+                model: self.model.model.clone(),
                 messages: history::build_messages(session, &system),
                 tools: self.tools.specs(),
-                temperature: self.config.provider.temperature,
-                max_tokens: self.config.provider.max_output_tokens,
-                reasoning_effort: self.config.provider.reasoning_effort.clone(),
-                extra_body: self.config.provider.extra_body.clone(),
-                include_usage: self.config.provider.include_usage,
+                temperature: self.model.temperature,
+                max_tokens: self.model.max_output_tokens,
+                reasoning_effort: self
+                    .model
+                    .reasoning_effort
+                    .map(|effort| effort.as_str().to_string()),
+                extra_body: self.model.extra_body.clone(),
+                include_usage: self.model.include_usage,
             };
 
             session.stats.llm_calls += 1;
@@ -538,7 +554,7 @@ impl Agent {
             let must_compact = if attempt == 0 && force {
                 true
             } else {
-                compress::should_compact(estimated, &self.config)
+                compress::should_compact(estimated, &self.config, &self.model)
             };
             if !must_compact {
                 break;
@@ -560,7 +576,7 @@ impl Agent {
                 3000,
                 60_000,
             );
-            let request = compress::compression_request(&self.config, &transcript);
+            let request = compress::compression_request(&self.config, &self.model, &transcript);
             if cancel.is_cancelled() {
                 return Err(Error::Canceled);
             }
@@ -749,14 +765,17 @@ mod tests {
 
     fn config() -> Config {
         let mut config = Config::default();
-        config.provider.base_url = "http://localhost".to_string();
-        config.provider.model = "mock".to_string();
+        config.providers[0].base_url = "http://localhost".to_string();
+        config.providers[0].models[0].model = "mock".to_string();
         config
     }
 
     fn agent_with(llm: MockLlm, tools: Vec<Arc<dyn Tool>>) -> Agent {
+        let config = config();
+        let model = config.resolve_model(&config.default_selection().unwrap()).unwrap();
         Agent::new(
-            config(),
+            config,
+            model,
             Arc::new(llm),
             ToolRegistry::new(tools),
             Vec::new(),
@@ -1122,8 +1141,8 @@ mod tests {
     async fn compacts_old_messages() {
         let llm = MockLlm::new(Vec::new());
         let mut agent = agent_with(llm, Vec::new());
-        agent.config.context.context_window = 4000;
-        agent.config.provider.max_output_tokens = 256;
+        agent.model.context_window = 4000;
+        agent.model.max_output_tokens = 256;
         agent.config.context.keep_recent_messages = 2;
         let mut session = Session::new(workspace());
         for index in 0..4 {

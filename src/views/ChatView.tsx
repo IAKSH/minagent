@@ -67,7 +67,10 @@ export default function ChatView({
   const visibleMessages = useMemo(
     () =>
       messages.filter(
-        (message) => message.role !== "tool" && !message.hidden,
+        (message) =>
+          message.role !== "tool" &&
+          message.role !== "system" &&
+          !message.hidden,
       ),
     [messages],
   );
@@ -174,6 +177,11 @@ export default function ChatView({
 
       <ContextBar
         context={agent.session?.context ?? null}
+        unavailable={
+          agent.session
+            ? agent.session.model.error ?? "当前模型不可用"
+            : "正在加载会话"
+        }
         busy={sessionBusy}
         statsOpen={agent.statsOpen}
         onToggleStats={() => agent.setStatsOpen(!agent.statsOpen)}
@@ -184,8 +192,10 @@ export default function ChatView({
 
       {agent.session && agent.session.compactions.length > 0 ? (
         <div className="compaction-banner">
-          已压缩 {agent.session.compactions.length} 次历史；摘要 tokens ≈{" "}
-          {agent.session.context.summary_tokens}
+          已压缩 {agent.session.compactions.length} 次历史
+          {agent.session.context
+            ? `；摘要 tokens ≈ ${agent.session.context.summary_tokens}`
+            : ""}
           {agent.session.summary ? (
             <details>
               <summary>查看摘要</summary>
@@ -308,10 +318,17 @@ export default function ChatView({
       <SlotItems slot="composer_toolbar" plugins={plugins} navigate={navigate} compact />
       <Composer
         busy={sessionBusy}
+        config={agent.config}
+        model={agent.session?.model ?? null}
         onSend={(text, files) => agent.send(text, files)}
         onStop={() => {
           agent.stop().catch(() => undefined);
         }}
+        onSetModel={(providerId, modelId) =>
+          agent.setSessionModel(providerId, modelId)
+        }
+        onSetReasoning={(effort) => agent.setSessionReasoning(effort)}
+        onConfigure={() => navigate({ kind: "settings" })}
       />
     </section>
   );

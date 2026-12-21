@@ -38,6 +38,7 @@ pub fn build_messages(session: &Session, system: &str) -> Vec<ApiMessage> {
                 message.tool_call_id.clone().unwrap_or_default(),
                 message.content.clone(),
             )),
+            Role::System => messages.push(ApiMessage::system(message.content.clone())),
         }
     }
     messages
@@ -82,5 +83,18 @@ mod tests {
         let messages = build_messages(&session, "system");
         assert!(messages[1].content.starts_with("[用户上传的附件"));
         assert!(messages[1].content.contains("notes.md"));
+    }
+
+    #[test]
+    fn hidden_model_notice_keeps_system_role_and_position() {
+        let mut session = Session::new("/tmp/ws");
+        session.append_user("hi".to_string());
+        session.append_hidden_system("switch notice");
+        session.append_user("next".to_string());
+        let messages = build_messages(&session, "system");
+        assert_eq!(messages[1].role, "user");
+        assert_eq!(messages[2].role, "system");
+        assert_eq!(messages[2].content, "switch notice");
+        assert_eq!(messages[3].role, "user");
     }
 }

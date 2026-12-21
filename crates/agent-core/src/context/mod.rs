@@ -5,6 +5,7 @@ use serde::Serialize;
 
 use crate::config::Config;
 use crate::llm::ToolSpec;
+use crate::model::ResolvedModel;
 use crate::session::Session;
 
 #[derive(Clone, Debug, Serialize)]
@@ -26,9 +27,8 @@ pub struct ContextStats {
     pub compaction_tokens: u64,
 }
 
-pub fn threshold_tokens(config: &Config) -> usize {
-    let available = (config.context.context_window as f32
-        - config.provider.max_output_tokens as f32)
+pub fn threshold_tokens(config: &Config, model: &ResolvedModel) -> usize {
+    let available = (model.context_window as f32 - model.max_output_tokens as f32)
         .max(1.0);
     (available * config.context.compression_threshold) as usize
 }
@@ -36,17 +36,18 @@ pub fn threshold_tokens(config: &Config) -> usize {
 pub fn stats_for(
     session: &Session,
     config: &Config,
+    model: &ResolvedModel,
     system_prompt: &str,
     tools: &[ToolSpec],
 ) -> ContextStats {
     let estimated_tokens =
         estimate::estimate_request(system_prompt, session.summary.as_deref(), &session.messages, tools);
-    let threshold = threshold_tokens(config);
+    let threshold = threshold_tokens(config, model);
     ContextStats {
         estimated_tokens,
-        context_window: config.context.context_window,
+        context_window: model.context_window,
         threshold_tokens: threshold,
-        usage_ratio: estimated_tokens as f32 / config.context.context_window.max(1) as f32,
+        usage_ratio: estimated_tokens as f32 / model.context_window.max(1) as f32,
         message_count: session.messages.len(),
         summary_tokens: session
             .summary
@@ -65,3 +66,23 @@ pub fn stats_for(
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+
+    #[test]
+    fn threshold_and_stats_use_the_selected_model_window() {
+        let mut config = Config::default();
+        config.context.compression_threshold = 0.5;
+        let selection = config.default_selection().unwrap();
+        let mut model = config.resolve_model(&selection).unwrap();
+        model.context_window = 10_000;
+        model.max_output_tokens = 2_000;
+        assert_eq!(threshold_tokens(&config, &model), 4_000);
+        let session = Session::new("/tmp");
+        let stats = stats_for(&session, &config, &model, "system", &[]);
+        assert_eq!(stats.context_window, 10_000);
+        assert_eq!(stats.threshold_tokens, 4_000);
+    }
+}

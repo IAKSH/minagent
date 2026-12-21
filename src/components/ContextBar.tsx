@@ -4,6 +4,7 @@ import type { ContextStats } from "../types";
 interface Props {
   context: ContextStats | null;
   busy: boolean;
+  unavailable?: string | null;
   statsOpen: boolean;
   onToggleStats: () => void;
   onCompact: () => void;
@@ -12,6 +13,7 @@ interface Props {
 export default function ContextBar({
   context,
   busy,
+  unavailable,
   statsOpen,
   onToggleStats,
   onCompact,
@@ -28,10 +30,16 @@ export default function ContextBar({
         <div className="context-threshold" style={{ left: `${thresholdPercent}%` }} />
       </div>
       <div className="context-meta">
-        <span>
-          上下文 ≈ {formatNumber(context?.estimated_tokens ?? 0)} /{" "}
-          {formatNumber(context?.context_window ?? 0)}
-        </span>
+        {context ? (
+          <span>
+            上下文 ≈ {formatNumber(context.estimated_tokens)} /{" "}
+            {formatNumber(context.context_window)}
+          </span>
+        ) : (
+          <span className="muted">
+            上下文不可用：{unavailable ?? "尚未选择模型"}
+          </span>
+        )}
         {context?.last_prompt_tokens ? (
           <span className="muted">精确 prompt {formatNumber(context.last_prompt_tokens)}</span>
         ) : null}
@@ -40,7 +48,12 @@ export default function ContextBar({
         ) : null}
       </div>
       <div className="context-actions">
-        <button type="button" className="btn btn-sm" onClick={onCompact} disabled={busy}>
+        <button
+          type="button"
+          className="btn btn-sm"
+          onClick={onCompact}
+          disabled={busy || !context}
+        >
           压缩
         </button>
         <button type="button" className="btn btn-sm" onClick={onToggleStats}>
@@ -50,4 +63,3 @@ export default function ContextBar({
     </div>
   );
 }
-

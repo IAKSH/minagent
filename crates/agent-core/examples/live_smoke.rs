@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use minagent_core::agent::{Agent, TurnInput, TurnSink};
-use minagent_core::config::{Config, ProviderConfig};
+use minagent_core::config::Config;
 use minagent_core::llm::openai::OpenAiClient;
 use minagent_core::session::Session;
 use minagent_core::tools::ToolRegistry;
@@ -25,20 +25,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|_| "qwen4-35b-a3b-balanced".into());
 
     let mut config = Config::default();
-    config.provider = ProviderConfig {
-        base_url,
-        api_key: String::new(),
-        model,
-        temperature: 0.3,
-        max_output_tokens: 512,
-        reasoning_effort: None,
-        extra_body: None,
-        include_usage: true,
-    };
-
-    let client = OpenAiClient::new(&config.provider)?.with_api_key(api_key);
+    config.providers[0].base_url = base_url;
+    config.providers[0].api_key = String::new();
+    let model_config = &mut config.providers[0].models[0];
+    model_config.model = model;
+    model_config.temperature = 0.3;
+    model_config.max_output_tokens = 512;
+    let selection = config.default_selection().unwrap();
+    let resolved = config.resolve_model(&selection)?;
+    let client = OpenAiClient::new(&resolved.base_url)?.with_api_key(api_key);
     let agent = Agent::new(
         config,
+        resolved,
         Arc::new(client),
         ToolRegistry::new(Vec::new()),
         Vec::new(),
@@ -71,4 +69,3 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     Ok(())
 }
-

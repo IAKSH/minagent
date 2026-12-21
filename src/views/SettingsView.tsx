@@ -8,7 +8,13 @@ import { pickDirectory } from "../lib/pickDirectory";
 import type { ProotController } from "../lib/useProot";
 import type { PluginsController } from "../lib/usePlugins";
 import type { Theme } from "../lib/useTheme";
-import type { Config, View, WebSearchProvider } from "../types";
+import type {
+  Config,
+  ModelConfig,
+  ProviderConfig,
+  View,
+  WebSearchProvider,
+} from "../types";
 
 function clone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
@@ -18,6 +24,38 @@ function formatBytes(bytes: number): string {
   if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
   if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
   return `${bytes} B`;
+}
+
+function createId(prefix: string): string {
+  const uuid = globalThis.crypto?.randomUUID?.();
+  return uuid ?? `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function emptyModel(): ModelConfig {
+  return {
+    id: createId("model"),
+    model: "",
+    temperature: 0.7,
+    max_output_tokens: 4096,
+    context_window: 128000,
+    reasoning_effort: null,
+    extra_body: null,
+    include_usage: true,
+  };
+}
+
+function extraBodyText(value: unknown): string {
+  return value ? JSON.stringify(value, null, 2) : "";
+}
+
+function collectExtraBodies(config: Config): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const provider of config.providers) {
+    for (const model of provider.models) {
+      result[model.id] = extraBodyText(model.extra_body);
+    }
+  }
+  return result;
 }
 
 interface Props {
@@ -40,9 +78,9 @@ export default function SettingsView({
   onSetTheme,
 }: Props) {
   const [draft, setDraft] = useState<Config | null>(null);
-  const [extraBody, setExtraBody] = useState("");
-  const [models, setModels] = useState<string[]>([]);
-  const [fetchingModels, setFetchingModels] = useState(false);
+  const [extraBodies, setExtraBodies] = useState<Record<string, string>>({});
+  const [providerModels, setProviderModels] = useState<Record<string, string[]>>({});
+  const [fetchingProvider, setFetchingProvider] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [webTestQuery, setWebTestQuery] = useState("");
   const [webTestResult, setWebTestResult] = useState("");
@@ -55,11 +93,7 @@ export default function SettingsView({
   useEffect(() => {
     if (!agent.config) return;
     setDraft(clone(agent.config));
-    setExtraBody(
-      agent.config.provider.extra_body
-        ? JSON.stringify(agent.config.provider.extra_body, null, 2)
-        : "",
-    );
+    setExtraBodies(collectExtraBodies(agent.config));
   }, [agent.config]);
 
   const patch = (apply: (next: Config) => void) => {
@@ -71,34 +105,41 @@ export default function SettingsView({
     });
   };
 
-  const fetchModels = async () => {
-    setFetchingModels(true);
+  const fetchModels = async (provider: ProviderConfig) => {
+    setFetchingProvider(provider.id);
     setError(null);
     try {
-      setModels(await api.listModels());
-      setMessage("模型列表已更新");
+      const list = await api.listProviderModels(
+        provider.base_url,
+        provider.api_key,
+      );
+      setProviderModels((previous) => ({ ...previous, [provider.id]: list }));
+      setMessage(`「${provider.name || "Provider"}」模型列表已更新`);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
-      setFetchingModels(false);
+      setFetchingProvider(null);
     }
   };
 
   const save = async () => {
     if (!draft) return;
-    let extra: unknown = null;
-    if (extraBody.trim()) {
-      try {
-        extra = JSON.parse(extraBody);
-      } catch {
-        setError("extra_body 不是合法 JSON");
-        return;
+    const next = clone(draft);
+    for (const provider of next.providers) {
+      for (const model of provider.models) {
+        const text = (extraBodies[model.id] ?? "").trim();
+        if (!text) {
+          model.extra_body = null;
+          continue;
+        }
+        try {
+          model.extra_body = JSON.parse(text);
+        } catch {
+          setError(`「${model.model || "未命名模型"}」的 extra_body 不是合法 JSON`);
+          return;
+        }
       }
     }
-    const next: Config = {
-      ...draft,
-      provider: { ...draft.provider, extra_body: extra },
-    };
     setSaving(true);
     setError(null);
     setMessage(null);
@@ -164,11 +205,7 @@ export default function SettingsView({
             onClick={() => {
               if (agent.config) {
                 setDraft(clone(agent.config));
-                setExtraBody(
-                  agent.config.provider.extra_body
-                    ? JSON.stringify(agent.config.provider.extra_body, null, 2)
-                    : "",
-                );
+                setExtraBodies(collectExtraBodies(agent.config));
               }
             }}
             disabled={!agent.config}
@@ -250,147 +287,326 @@ export default function SettingsView({
           </section>
 
           <section className="settings-section">
-            <h3>Provider（OpenAI 兼容）</h3>
-            <label className="form-field">
-              <span>Base URL</span>
-              <input
-                value={draft.provider.base_url}
-                onChange={(event) =>
-                  patch((next) => {
-                    next.provider.base_url = event.target.value;
-                  })
-                }
-              />
-            </label>
-            <label className="form-field">
-              <span>API Key（明文保存在本机配置中）</span>
-              <input
-                type="password"
-                value={draft.provider.api_key}
-                placeholder="留空则读取 OPENAI_API_KEY 环境变量"
-                onChange={(event) =>
-                  patch((next) => {
-                    next.provider.api_key = event.target.value;
-                  })
-                }
-              />
-            </label>
-            <div className="form-row">
-              <label className="form-field grow">
-                <span>模型</span>
-                <input
-                  list="model-options"
-                  value={draft.provider.model}
-                  onChange={(event) =>
-                    patch((next) => {
-                      next.provider.model = event.target.value;
-                    })
+            <h3>Providers 与模型</h3>
+            <p className="hint">
+              Provider 保存连接信息；模型参数逐模型保存。输入框左下角的推理等级是会话级设置，新会话从模型的默认等级开始。
+            </p>
+            {draft.providers.length === 0 ? (
+              <p className="hint">尚未配置 Provider。添加后填写连接信息和模型。</p>
+            ) : null}
+            {draft.providers.some((provider) => provider.models.length > 0) &&
+            !draft.default_model ? (
+              <p className="hint">
+                尚未设置新会话默认模型；新会话不会自动选择第一个模型，需要手动选择或先在这里设为默认。
+              </p>
+            ) : null}
+            {draft.providers.map((provider, providerIndex) => (
+              <div className="provider-card" key={provider.id}>
+                <div className="provider-head">
+                  <label className="form-field grow">
+                    <span>Provider 名称</span>
+                    <input
+                      value={provider.name}
+                      placeholder="例如 OpenAI、本地推理"
+                      onChange={(event) =>
+                        patch((next) => {
+                          next.providers[providerIndex].name = event.target.value;
+                        })
+                      }
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      setExtraBodies((previous) => {
+                        const next = { ...previous };
+                        provider.models.forEach((model) => delete next[model.id]);
+                        return next;
+                      });
+                      patch((next) => {
+                        next.providers = next.providers.filter(
+                          (item) => item.id !== provider.id,
+                        );
+                        if (next.default_model?.provider_id === provider.id) {
+                          next.default_model = null;
+                        }
+                      });
+                    }}
+                  >
+                    删除 Provider
+                  </button>
+                </div>
+                <div className="form-row">
+                  <label className="form-field grow">
+                    <span>Base URL</span>
+                    <input
+                      value={provider.base_url}
+                      placeholder="https://api.openai.com/v1"
+                      onChange={(event) =>
+                        patch((next) => {
+                          next.providers[providerIndex].base_url =
+                            event.target.value;
+                        })
+                      }
+                    />
+                  </label>
+                  <label className="form-field grow">
+                    <span>API Key（明文保存在本机配置中）</span>
+                    <input
+                      type="password"
+                      value={provider.api_key}
+                      placeholder="留空则读取 OPENAI_API_KEY"
+                      onChange={(event) =>
+                        patch((next) => {
+                          next.providers[providerIndex].api_key =
+                            event.target.value;
+                        })
+                      }
+                    />
+                  </label>
+                </div>
+                <div className="provider-models-head">
+                  <span>模型（参数逐模型保存）</span>
+                  <div className="provider-model-actions">
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={fetchingProvider === provider.id}
+                      onClick={() => {
+                        fetchModels(provider).catch(() => undefined);
+                      }}
+                    >
+                      {fetchingProvider === provider.id ? "获取中…" : "获取模型"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => {
+                        const model = emptyModel();
+                        setExtraBodies((previous) => ({
+                          ...previous,
+                          [model.id]: "",
+                        }));
+                        patch((next) => {
+                          next.providers[providerIndex].models.push(model);
+                        });
+                      }}
+                    >
+                      添加模型
+                    </button>
+                  </div>
+                </div>
+                {provider.models.length === 0 ? (
+                  <p className="hint">该 Provider 还没有模型。</p>
+                ) : null}
+                {provider.models.map((model, modelIndex) => {
+                  const isDefault =
+                    draft.default_model?.provider_id === provider.id &&
+                    draft.default_model?.model_id === model.id;
+                  return (
+                    <div
+                      className={`model-card${isDefault ? " is-default" : ""}`}
+                      key={model.id}
+                    >
+                      <div className="model-card-head">
+                        <strong>{model.model || "新模型"}</strong>
+                        <div className="provider-model-actions">
+                          <button
+                            type="button"
+                            className={`btn btn-sm${isDefault ? " btn-primary" : ""}`}
+                            onClick={() =>
+                              patch((next) => {
+                                next.default_model = {
+                                  provider_id: provider.id,
+                                  model_id: model.id,
+                                };
+                              })
+                            }
+                          >
+                            {isDefault ? "新会话默认" : "设为新会话默认"}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => {
+                              setExtraBodies((previous) => {
+                                const next = { ...previous };
+                                delete next[model.id];
+                                return next;
+                              });
+                              patch((next) => {
+                                next.providers[providerIndex].models =
+                                  next.providers[providerIndex].models.filter(
+                                    (item) => item.id !== model.id,
+                                  );
+                                if (
+                                  next.default_model?.provider_id === provider.id &&
+                                  next.default_model?.model_id === model.id
+                                ) {
+                                  next.default_model = null;
+                                }
+                              });
+                            }}
+                          >
+                            删除模型
+                          </button>
+                        </div>
+                      </div>
+                      <div className="form-row">
+                        <label className="form-field grow">
+                          <span>模型名称</span>
+                          <input
+                            list={`provider-models-${provider.id}`}
+                            value={model.model}
+                            placeholder="API 中的 model 字段"
+                            onChange={(event) =>
+                              patch((next) => {
+                                next.providers[providerIndex].models[modelIndex].model =
+                                  event.target.value;
+                              })
+                            }
+                          />
+                          <datalist id={`provider-models-${provider.id}`}>
+                            {(providerModels[provider.id] ?? []).map((name) => (
+                              <option key={name} value={name} />
+                            ))}
+                          </datalist>
+                        </label>
+                        <label className="form-field">
+                          <span>temperature</span>
+                          <input
+                            type="number"
+                            step="0.1"
+                            min="0"
+                            max="2"
+                            value={model.temperature}
+                            onChange={(event) =>
+                              patch((next) => {
+                                next.providers[providerIndex].models[modelIndex].temperature =
+                                  Number(event.target.value);
+                              })
+                            }
+                          />
+                        </label>
+                        <label className="form-field">
+                          <span>max output tokens</span>
+                          <input
+                            type="number"
+                            min="256"
+                            step="256"
+                            value={model.max_output_tokens}
+                            onChange={(event) =>
+                              patch((next) => {
+                                next.providers[providerIndex].models[modelIndex].max_output_tokens =
+                                  Number(event.target.value);
+                              })
+                            }
+                          />
+                        </label>
+                      </div>
+                      <div className="form-row">
+                        <label className="form-field">
+                          <span>上下文窗口</span>
+                          <input
+                            type="number"
+                            min="1024"
+                            step="1024"
+                            value={model.context_window}
+                            onChange={(event) =>
+                              patch((next) => {
+                                next.providers[providerIndex].models[modelIndex].context_window =
+                                  Number(event.target.value);
+                              })
+                            }
+                          />
+                        </label>
+                        <label className="form-field">
+                          <span>默认推理等级</span>
+                          <select
+                            value={model.reasoning_effort ?? ""}
+                            onChange={(event) =>
+                              patch((next) => {
+                                next.providers[providerIndex].models[modelIndex].reasoning_effort =
+                                  event.target.value
+                                    ? (event.target.value as "low" | "medium" | "high")
+                                    : null;
+                              })
+                            }
+                          >
+                            <option value="">不指定</option>
+                            <option value="low">low</option>
+                            <option value="medium">medium</option>
+                            <option value="high">high</option>
+                          </select>
+                        </label>
+                        <label className="checkbox-line">
+                          <input
+                            type="checkbox"
+                            checked={model.include_usage}
+                            onChange={(event) =>
+                              patch((next) => {
+                                next.providers[providerIndex].models[modelIndex].include_usage =
+                                  event.target.checked;
+                              })
+                            }
+                          />
+                          <span>请求 usage</span>
+                        </label>
+                      </div>
+                      <label className="form-field">
+                        <span>extra_body（JSON，仅此模型）</span>
+                        <textarea
+                          rows={3}
+                          value={extraBodies[model.id] ?? extraBodyText(model.extra_body)}
+                          placeholder='例如 {"enable_thinking": true}'
+                          onChange={(event) =>
+                            setExtraBodies((previous) => ({
+                              ...previous,
+                              [model.id]: event.target.value,
+                            }))
+                          }
+                        />
+                      </label>
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                const providerId = createId("provider");
+                patch((next) => {
+                  let index = next.providers.length + 1;
+                  while (
+                    next.providers.some(
+                      (provider) => provider.name === `Provider ${index}`,
+                    )
+                  ) {
+                    index += 1;
                   }
-                />
-                <datalist id="model-options">
-                  {models.map((model) => (
-                    <option key={model} value={model} />
-                  ))}
-                </datalist>
-              </label>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => {
-                  fetchModels().catch(() => undefined);
-                }}
-                disabled={fetchingModels}
-              >
-                {fetchingModels ? "获取中…" : "获取模型"}
-              </button>
-            </div>
-            <div className="form-row">
-              <label className="form-field">
-                <span>temperature</span>
-                <input
-                  type="number"
-                  step="0.1"
-                  min="0"
-                  max="2"
-                  value={draft.provider.temperature}
-                  onChange={(event) =>
-                    patch((next) => {
-                      next.provider.temperature = Number(event.target.value);
-                    })
-                  }
-                />
-              </label>
-              <label className="form-field">
-                <span>max output tokens</span>
-                <input
-                  type="number"
-                  min="256"
-                  step="256"
-                  value={draft.provider.max_output_tokens}
-                  onChange={(event) =>
-                    patch((next) => {
-                      next.provider.max_output_tokens = Number(event.target.value);
-                    })
-                  }
-                />
-              </label>
-              <label className="form-field">
-                <span>reasoning_effort</span>
-                <select
-                  value={draft.provider.reasoning_effort ?? ""}
-                  onChange={(event) =>
-                    patch((next) => {
-                      next.provider.reasoning_effort = event.target.value || null;
-                    })
-                  }
-                >
-                  <option value="">默认</option>
-                  <option value="low">low</option>
-                  <option value="medium">medium</option>
-                  <option value="high">high</option>
-                </select>
-              </label>
-            </div>
-            <label className="checkbox-line">
-              <input
-                type="checkbox"
-                checked={draft.provider.include_usage}
-                onChange={(event) =>
-                  patch((next) => {
-                    next.provider.include_usage = event.target.checked;
-                  })
-                }
-              />
-              <span>请求 usage（stream_options.include_usage）</span>
-            </label>
-            <label className="form-field">
-              <span>extra_body（JSON，透传到请求体）</span>
-              <textarea
-                rows={4}
-                value={extraBody}
-                placeholder='例如 {"enable_thinking": true}'
-                onChange={(event) => setExtraBody(event.target.value)}
-              />
-            </label>
+                  next.providers.push({
+                    id: providerId,
+                    name: `Provider ${index}`,
+                    base_url: "https://api.openai.com/v1",
+                    api_key: "",
+                    models: [],
+                  });
+                });
+              }}
+            >
+              添加 Provider
+            </button>
           </section>
 
           <section className="settings-section">
             <h3>上下文</h3>
+            <p className="hint">
+              上下文窗口按模型在上方设置；这里是所有模型共用的压缩策略。
+            </p>
             <div className="form-row">
-              <label className="form-field">
-                <span>context window</span>
-                <input
-                  type="number"
-                  min="1024"
-                  step="1024"
-                  value={draft.context.context_window}
-                  onChange={(event) =>
-                    patch((next) => {
-                      next.context.context_window = Number(event.target.value);
-                    })
-                  }
-                />
-              </label>
               <label className="form-field">
                 <span>压缩阈值</span>
                 <input
@@ -497,6 +713,21 @@ export default function SettingsView({
                 />
               </label>
             </div>
+            <label className="checkbox-line">
+              <input
+                type="checkbox"
+                checked={draft.agent.notify_model_changes}
+                onChange={(event) =>
+                  patch((next) => {
+                    next.agent.notify_model_changes = event.target.checked;
+                  })
+                }
+              />
+              <span>新建会话及切换模型/推理等级时，向 Agent 添加系统消息</span>
+            </label>
+            <p className="hint">
+              默认关闭。系统消息说明当前或变化前后的模型与推理等级，只进入模型上下文，不显示成聊天气泡；关闭时不会删除已经写入的历史。
+            </p>
             <label className="checkbox-line">
               <input
                 type="checkbox"

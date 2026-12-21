@@ -10,6 +10,7 @@ import type {
   PluginUiState,
   McpServerConfig,
   McpServerInfo,
+  ReasoningEffort,
   ProotStatus,
   RunStatus,
   SessionEnvironment,
@@ -24,7 +25,8 @@ export const api = {
   saveConfig: (config: Config) => invoke<Config>("save_config", { config }),
   testWebSearch: (config: WebConfig, query: string) =>
     invoke<string>("test_web_search", { config, query }),
-  listModels: () => invoke<string[]>("list_models"),
+  listProviderModels: (baseUrl: string, apiKey: string) =>
+    invoke<string[]>("list_provider_models", { baseUrl, apiKey }),
   appInfo: () => invoke<AppInfo>("app_info"),
   resolveMediaPath: (path: string, sessionId?: string) =>
     invoke<string | null>("resolve_media_path", {
@@ -51,6 +53,20 @@ export const api = {
       sessionId,
       workspace,
       environment,
+    }),
+  setSessionModel: (sessionId: string, providerId: string, modelId: string) =>
+    invoke<SessionView>("set_session_model", {
+      sessionId,
+      providerId,
+      modelId,
+    }),
+  setSessionReasoning: (
+    sessionId: string,
+    reasoningEffort: ReasoningEffort | null,
+  ) =>
+    invoke<SessionView>("set_session_reasoning", {
+      sessionId,
+      reasoningEffort,
     }),
   renameSession: (sessionId: string, title: string) =>
     invoke<void>("rename_session", { sessionId, title }),

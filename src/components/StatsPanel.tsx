@@ -60,6 +60,9 @@ export default function StatsPanel({
           <Icon name="close" size={15} />
         </button>
       </div>
+      {!context ? (
+        <p className="hint">当前模型不可用，上下文统计暂不可用；历史调用统计仍保留。</p>
+      ) : null}
       <dl className="stats-grid">
         {rows.map(({ label, value }) => (
           <div className="stats-row" key={label}>

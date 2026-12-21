@@ -1933,6 +1933,60 @@ kbd {
   flex-wrap: wrap;
 }
 
+.composer-model-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.composer-select {
+  height: 30px;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-soft);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  padding: 0 6px;
+  text-overflow: ellipsis;
+}
+
+.composer-select:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--focus);
+}
+
+.composer-select:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.model-select {
+  max-width: 170px;
+}
+
+.reasoning-select {
+  max-width: 112px;
+}
+
+.model-config-link {
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: 11px;
+  padding: 4px 2px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.model-config-link:hover {
+  text-decoration: underline;
+}
+
 .composer-hints span {
   display: inline-flex;
   align-items: center;
@@ -2601,6 +2655,59 @@ kbd {
 
 .form-row .grow {
   flex: 2 1 260px;
+}
+
+.provider-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 14px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel);
+}
+
+.provider-head,
+.provider-models-head,
+.model-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.provider-head {
+  align-items: flex-end;
+}
+
+.provider-models-head > span {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.provider-model-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.model-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-soft);
+}
+
+.model-card.is-default {
+  border-color: var(--accent);
 }
 
 .checkbox-line {
@@ -3426,6 +3533,20 @@ kbd {
   .composer-bar {
     justify-content: flex-start;
     padding: 4px 6px 6px 8px;
+  }
+
+  .composer-model-controls {
+    flex: 1 1 auto;
+    gap: 4px;
+  }
+
+  .model-select {
+    flex: 1 1 96px;
+    max-width: none;
+  }
+
+  .reasoning-select {
+    flex: 0 1 88px;
   }
 
   .composer-attachments {

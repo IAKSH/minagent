@@ -6,6 +6,7 @@ pub mod error;
 pub mod llm;
 pub mod media;
 pub mod media_server;
+pub mod model;
 pub mod runtime;
 pub mod session;
 pub mod skills;
@@ -19,6 +20,7 @@ pub use config::Config;
 pub use error::{Error, Result};
 pub use media::{media_kind, resolve_media_path, MediaKind};
 pub use media_server::MediaServer;
+pub use model::{ModelRef, ModelSelection, ModelView, ReasoningEffort, ResolvedModel};
 pub use runtime::{SessionRuntime, ShellCommand, ShellLauncher};
 pub use session::{
     CompactionRecord, Message, Role, Session, SessionEnvironment, SessionStats, SessionSummary,

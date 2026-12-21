@@ -4,6 +4,7 @@
 
 ## 功能
 
+- **多 Provider 与模型切换**：可配置多个 OpenAI 兼容端点及其模型，模型参数逐模型保存；任意空闲会话都能在输入框左下角切换模型与推理等级。
 - **OpenAI 兼容 API**：Chat Completions + SSE 流式输出，支持 `base_url`、`extra_body`、`reasoning_effort`。
 - **Agent 循环**：多轮工具调用、可取消、可重试、逐 checkpoint 落盘；重试保留已完成的工具结果，网络中断留下的部分回复会续写而不是重跑整轮。
 - **多会话并行**：不同会话可以同时运行，各自独立流式输出、实时工具输出与停止；同一会话同一时刻只允许一个运行回合，运行期间可切换查看其他会话或新建会话并选择工作区。插件、MCP 与 PRoot 环境管理等全局操作仍要求所有会话空闲。
@@ -290,19 +291,32 @@ bash scripts/android-build.sh
 
 ```json
 {
-  "version": 1,
-  "provider": {
-    "base_url": "https://api.openai.com/v1",
-    "api_key": "",
-    "model": "gpt-4o-mini",
-    "temperature": 0.7,
-    "max_output_tokens": 4096,
-    "reasoning_effort": null,
-    "extra_body": null,
-    "include_usage": true
+  "version": 2,
+  "providers": [
+    {
+      "id": "default-provider",
+      "name": "默认 Provider",
+      "base_url": "https://api.openai.com/v1",
+      "api_key": "",
+      "models": [
+        {
+          "id": "default-model",
+          "model": "gpt-4o-mini",
+          "temperature": 0.7,
+          "max_output_tokens": 4096,
+          "context_window": 128000,
+          "reasoning_effort": null,
+          "extra_body": null,
+          "include_usage": true
+        }
+      ]
+    }
+  ],
+  "default_model": {
+    "provider_id": "default-provider",
+    "model_id": "default-model"
   },
   "context": {
-    "context_window": 128000,
     "compression_threshold": 0.8,
     "keep_recent_messages": 8,
     "summary_max_tokens": 1024
@@ -311,7 +325,8 @@ bash scripts/android-build.sh
     "max_iterations": 25,
     "max_tool_output_chars": 20000,
     "shell_timeout_secs": 120,
-    "plugin_timeout_ms": 60000
+    "plugin_timeout_ms": 60000,
+    "notify_model_changes": false
   },
   "ui": { "show_reasoning": true, "thinking_tags": true },
   "skills_disabled": [],
@@ -343,8 +358,12 @@ bash scripts/android-build.sh
 }
 ```
 
-- `api_key` 明文保存在本机；留空时回退环境变量 `OPENAI_API_KEY`。
-- `extra_body` 会浅合并进请求体，用于 `enable_thinking` 等厂商参数。
+- 每个 Provider 保存连接信息，模型参数（温度、最大输出、上下文窗口、extra_body、usage）逐模型保存。`api_key` 明文保存在本机；某个 Provider 留空时回退环境变量 `OPENAI_API_KEY`。
+- 旧版单 Provider 配置会在读取时迁移为 v2，原 `context.context_window` 移入迁移出的模型；之后保存会写回新格式。旧会话一次性固定到迁移出的模型，不会因为修改默认模型而改变。
+- `default_model` 只决定新会话的初始模型；已有会话在输入框左下角切换，或保留它们创建时的选择。删除模型不会改写历史，引用它的会话会显示模型不可用，重新选择后继续。
+- 对话中的推理等级是会话级覆盖。模型的 `reasoning_effort` 是该模型的默认值；请求优先级为模型字段 → `extra_body` → 会话明确的推理等级。`extra_body` 会浅合并进请求体，但不能覆盖模型、消息、流、工具等请求形状字段。
+- `agent.notify_model_changes` 默认关闭。开启后，新建得到模型的会话以及切换模型/推理等级时会追加一条隐藏的 system 消息，说明当前状态或变化前后的 Provider、模型与等级；它只进入模型上下文，不计入聊天可见消息，并参与上下文估算与压缩。
+- 模型通知按其发生位置作为 `system` 消息发送。只接受开头 `system` 消息的兼容服务会返回请求错误，应用不会擅自把它改写成用户消息或移动位置。
 - `web` 控制联网工具：`enabled` 默认关闭；`provider` 可选 `bing` 或 `searxng`（后者需填 `searxng_url`）；
   `max_results` 1–10、`timeout_secs` 5–120、`fetch_max_chars` 1000–200000。
 - 设置页的 `workspace` 是默认工作区，只影响之后新建的会话；已有会话保留创建时的工作区。新建会话后、发送首条消息前仍可在「会话设置」中单独覆盖；Android 额外可选 PRoot 运行环境。
@@ -352,7 +371,7 @@ bash scripts/android-build.sh
 ## 上下文压缩与统计
 
 - 估算：ASCII ≈ 3.6 字符/token，CJK 按 1 token/字；消息、工具 schema 都计入。
-- 触发：`估算 > (context_window - max_output_tokens) * compression_threshold`。
+- 触发：`估算 > (当前模型 context_window - 当前模型 max_output_tokens) * compression_threshold`。
 - 压缩：保留最近 N 条消息，把更早历史交给同一模型总结为一段摘要；不拆散 assistant tool_calls 与其 tool 结果；失败时使用占位摘要并提示。
 - 统计面板：估算/精确 prompt tokens、累计用量、消息数、工具调用数、压缩次数与消耗。
 

@@ -5,6 +5,7 @@ import type {
   Attachment,
   Config,
   Message,
+  ReasoningEffort,
   SessionView,
   SessionSummary,
   SessionEnvironment,
@@ -68,6 +69,8 @@ export interface AgentController {
     workspace: string,
     environment: SessionEnvironment,
   ) => Promise<void>;
+  setSessionModel: (providerId: string, modelId: string) => Promise<void>;
+  setSessionReasoning: (reasoningEffort: ReasoningEffort | null) => Promise<void>;
   selectSession: (id: string) => Promise<void>;
   deleteSession: (id: string) => Promise<void>;
   renameSession: (id: string, title: string) => Promise<void>;
@@ -643,6 +646,50 @@ export function useAgent(): AgentController {
     [applySession, clearSessionError, setSessionError],
   );
 
+  const setSessionModel = useCallback(
+    async (providerId: string, modelId: string) => {
+      const current = sessionRef.current;
+      if (!current) return;
+      if (runsRef.current[current.id]) {
+        const message = "当前会话正在运行，结束或停止后才能切换模型";
+        setSessionError(message, current.id);
+        throw new Error(message);
+      }
+      try {
+        const view = await api.setSessionModel(current.id, providerId, modelId);
+        if (sessionRef.current?.id !== current.id) return;
+        applySession(view);
+        clearSessionError(current.id);
+      } catch (err) {
+        setSessionError(errorMessage(err), current.id);
+        throw err;
+      }
+    },
+    [applySession, clearSessionError, setSessionError],
+  );
+
+  const setSessionReasoning = useCallback(
+    async (reasoningEffort: ReasoningEffort | null) => {
+      const current = sessionRef.current;
+      if (!current) return;
+      if (runsRef.current[current.id]) {
+        const message = "当前会话正在运行，结束或停止后才能修改推理等级";
+        setSessionError(message, current.id);
+        throw new Error(message);
+      }
+      try {
+        const view = await api.setSessionReasoning(current.id, reasoningEffort);
+        if (sessionRef.current?.id !== current.id) return;
+        applySession(view);
+        clearSessionError(current.id);
+      } catch (err) {
+        setSessionError(errorMessage(err), current.id);
+        throw err;
+      }
+    },
+    [applySession, clearSessionError, setSessionError],
+  );
+
   const selectSession = useCallback(
     async (id: string) => {
       if (sessionRef.current?.id === id) return;
@@ -711,8 +758,17 @@ export function useAgent(): AgentController {
     const saved = await api.saveConfig(next);
     setConfig(saved);
     setAppInfo(await api.appInfo());
+    const current = sessionRef.current;
+    if (current && !runsRef.current[current.id]) {
+      try {
+        const view = await api.getSession(current.id);
+        if (sessionRef.current?.id === current.id) applySession(view);
+      } catch (err) {
+        setSessionError(errorMessage(err), current.id);
+      }
+    }
     return saved;
-  }, []);
+  }, [applySession, setSessionError]);
 
   const clearError = useCallback(() => {
     const key = sessionRef.current?.id ?? "";
@@ -746,6 +802,8 @@ export function useAgent(): AgentController {
       compact,
       newSession,
       updateSessionSetup,
+      setSessionModel,
+      setSessionReasoning,
       selectSession,
       deleteSession,
       renameSession,
@@ -774,6 +832,8 @@ export function useAgent(): AgentController {
       compact,
       newSession,
       updateSessionSetup,
+      setSessionModel,
+      setSessionReasoning,
       selectSession,
       deleteSession,
       renameSession,
