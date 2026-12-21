@@ -13,6 +13,13 @@ interface PendingAttachment {
   preview: string | null;
 }
 
+/** A draft inserted from outside the composer (for example a PDF quote or screenshot). */
+export interface ComposerInjection {
+  id: number;
+  text?: string;
+  files?: File[];
+}
+
 interface Props {
   busy: boolean;
   config: Config | null;
@@ -22,6 +29,8 @@ interface Props {
   onSetModel: (providerId: string, modelId: string) => Promise<void>;
   onSetReasoning: (effort: ReasoningEffort | null) => Promise<void>;
   onConfigure: () => void;
+  injection?: ComposerInjection | null;
+  onInjectionConsumed?: (id: number) => void;
 }
 
 export default function Composer({
@@ -33,6 +42,8 @@ export default function Composer({
   onSetModel,
   onSetReasoning,
   onConfigure,
+  injection,
+  onInjectionConsumed,
 }: Props) {
   const [text, setText] = useState("");
   const [pending, setPending] = useState<PendingAttachment[]>([]);
@@ -43,6 +54,7 @@ export default function Composer({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const previewUrlsRef = useRef<string[]>([]);
   const nextIdRef = useRef(1);
+  const processedInjectionRef = useRef<number | null>(null);
   const modelReady = Boolean(model?.available);
   const providerModels =
     config?.providers.flatMap((provider) =>
@@ -111,6 +123,26 @@ export default function Composer({
     setPending(next);
     setWarning(message);
   };
+
+  useEffect(() => {
+    if (!injection || processedInjectionRef.current === injection.id) return;
+    processedInjectionRef.current = injection.id;
+    setWarning(null);
+    if (injection.files && injection.files.length > 0) {
+      addFiles(injection.files);
+    }
+    if (injection.text) {
+      const block = injection.text.replace(/\s+$/, "");
+      if (block) {
+        setText((previous) => {
+          const base = previous.replace(/\s+$/, "");
+          return base ? `${base}\n\n${block}\n\n` : `${block}\n\n`;
+        });
+      }
+    }
+    window.requestAnimationFrame(() => inputRef.current?.focus());
+    onInjectionConsumed?.(injection.id);
+  }, [injection, onInjectionConsumed]);
 
   const removeFile = (id: number) => {
     const target = pending.find((item) => item.id === id);

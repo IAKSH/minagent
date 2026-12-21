@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef } from "react";
+import { memo, useEffect, useMemo, useRef } from "react";
 
-import Composer from "../components/Composer";
+import Composer, { type ComposerInjection } from "../components/Composer";
 import ContextBar from "../components/ContextBar";
 import Icon from "../components/Icon";
 import MessageItem from "../components/MessageItem";
@@ -20,6 +20,10 @@ interface Props {
   proot: ProotController;
   navigate: (view: View) => void;
   onOpenSidebar: () => void;
+  /** Compact variant used inside the reader's AI dialog. */
+  embedded?: boolean;
+  injection?: ComposerInjection | null;
+  onInjectionConsumed?: (id: number) => void;
 }
 
 const suggestions = [
@@ -40,12 +44,15 @@ const suggestions = [
   },
 ];
 
-export default function ChatView({
+function ChatView({
   agent,
   plugins,
   proot,
   navigate,
   onOpenSidebar,
+  embedded = false,
+  injection,
+  onInjectionConsumed,
 }: Props) {
   const messages = agent.session?.messages ?? [];
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -143,38 +150,44 @@ export default function ChatView({
   const environment = agent.session?.environment;
 
   return (
-    <section className={`view chat-view${agent.statsOpen ? " with-stats" : ""}`}>
-      <header className="view-header">
-        <button
-          type="button"
-          className="icon-btn menu-btn"
-          aria-label="打开侧边栏"
-          title="打开侧边栏"
-          onClick={onOpenSidebar}
-        >
-          <Icon name="menu" size={18} />
-        </button>
-        <div className="view-title">
-          <strong>{agent.session?.title ?? "MinAgent"}</strong>
-          <small className="view-subtitle">
-            <Icon name="folder" size={12} />
-            <span>{agent.session?.workspace ?? "未选择工作区"}</span>
+    <section
+      className={`view chat-view${embedded ? " is-embedded" : ""}${
+        agent.statsOpen ? " with-stats" : ""
+      }`}
+    >
+      {!embedded ? (
+        <header className="view-header">
+          <button
+            type="button"
+            className="icon-btn menu-btn"
+            aria-label="打开侧边栏"
+            title="打开侧边栏"
+            onClick={onOpenSidebar}
+          >
+            <Icon name="menu" size={18} />
+          </button>
+          <div className="view-title">
+            <strong>{agent.session?.title ?? "MinAgent"}</strong>
+            <small className="view-subtitle">
+              <Icon name="folder" size={12} />
+              <span>{agent.session?.workspace ?? "未选择工作区"}</span>
+              {environment?.kind === "proot" ? (
+                <span className="view-env-badge">
+                  {environmentLabel(environment, proot.status?.environments)}
+                </span>
+              ) : null}
+            </small>
+          </div>
+          <div className="view-actions">
             {environment?.kind === "proot" ? (
-              <span className="view-env-badge">
+              <span className="view-env-mobile">
                 {environmentLabel(environment, proot.status?.environments)}
               </span>
             ) : null}
-          </small>
-        </div>
-        <div className="view-actions">
-          {environment?.kind === "proot" ? (
-            <span className="view-env-mobile">
-              {environmentLabel(environment, proot.status?.environments)}
-            </span>
-          ) : null}
-          <SlotItems slot="chat_header" plugins={plugins} navigate={navigate} />
-        </div>
-      </header>
+            <SlotItems slot="chat_header" plugins={plugins} navigate={navigate} />
+          </div>
+        </header>
+      ) : null}
 
       <ContextBar
         context={agent.session?.context ?? null}
@@ -227,7 +240,20 @@ export default function ChatView({
             />
           ))}
 
-          {!hasConversation && !sessionBusy ? (
+          {!hasConversation && !sessionBusy && embedded ? (
+            <div className="reader-chat-empty">
+              <span className="reader-chat-empty-mark" aria-hidden="true">
+                ✻
+              </span>
+              <h3>从论文里带一段过来</h3>
+              <p>
+                在 PDF 上选中文字后右键「引用」，或用「快速截图」框选区域。
+                内容会填进下方输入框，由你确认后再发送。
+              </p>
+            </div>
+          ) : null}
+
+          {!hasConversation && !sessionBusy && !embedded ? (
             <div className="empty-state">
               <div className="empty-mark" aria-hidden="true">
                 ✻
@@ -330,7 +356,11 @@ export default function ChatView({
         }
         onSetReasoning={(effort) => agent.setSessionReasoning(effort)}
         onConfigure={() => navigate({ kind: "settings" })}
+        injection={injection}
+        onInjectionConsumed={onInjectionConsumed}
       />
     </section>
   );
 }
+
+export default memo(ChatView);

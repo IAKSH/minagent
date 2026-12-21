@@ -401,6 +401,7 @@ export type AgentEvent =
     };
 
 export type View =
+  | { kind: "reader" }
   | { kind: "chat" }
   | { kind: "skills" }
   | { kind: "plugins" }

@@ -12,6 +12,7 @@ import ChatView from "./views/ChatView";
 import PluginPageView from "./views/PluginPageView";
 import McpView from "./views/McpView";
 import PluginsView from "./views/PluginsView";
+import ReaderView from "./views/ReaderView";
 import SettingsView from "./views/SettingsView";
 import SkillsView from "./views/SkillsView";
 import type { ToastMessage, View } from "./types";
@@ -37,7 +38,7 @@ export default function App() {
   const mcp = useMcp();
   const proot = useProot(agent.appInfo?.platform === "android");
   const theme = useTheme();
-  const [view, setView] = useState<View>({ kind: "chat" });
+  const [view, setView] = useState<View>({ kind: "reader" });
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(readSidebarCollapsed);
   const [toast, setToast] = useState<ToastMessage | null>(null);
@@ -87,6 +88,10 @@ export default function App() {
         setSidebarOpen(false);
         return true;
       }
+      if (view.kind === "reader") {
+        // The reader owns its own back behaviour (AI panel, session list, ...).
+        return false;
+      }
       if (view.kind !== "chat") {
         setView({ kind: "chat" });
         return true;
@@ -97,20 +102,36 @@ export default function App() {
 
   return (
     <div
-      className={`app-shell${sidebarCollapsed ? " sidebar-collapsed" : ""}`}
+      className={`app-shell${sidebarCollapsed ? " sidebar-collapsed" : ""}${
+        view.kind === "reader" ? " reader-mode" : ""
+      }`}
     >
-      <Sidebar
-        agent={agent}
-        plugins={plugins}
-        view={view}
-        navigate={navigate}
-        open={sidebarOpen}
-        onClose={closeSidebar}
-        onCollapse={closeSidebar}
-        theme={theme.theme}
-        onToggleTheme={theme.toggleTheme}
-      />
+      {view.kind !== "reader" ? (
+        <Sidebar
+          agent={agent}
+          plugins={plugins}
+          view={view}
+          navigate={navigate}
+          open={sidebarOpen}
+          onClose={closeSidebar}
+          onCollapse={closeSidebar}
+          theme={theme.theme}
+          onToggleTheme={theme.toggleTheme}
+        />
+      ) : null}
       <main className="main">
+        <div
+          className={`reader-host${view.kind === "reader" ? "" : " is-hidden"}`}
+          aria-hidden={view.kind !== "reader"}
+        >
+          <ReaderView
+            agent={agent}
+            plugins={plugins}
+            proot={proot}
+            navigate={navigate}
+            active={view.kind === "reader"}
+          />
+        </div>
         {view.kind === "chat" ? (
           <ChatView
             agent={agent}

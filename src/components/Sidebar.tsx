@@ -22,6 +22,7 @@ interface Props {
 }
 
 const navItems = [
+  { kind: "reader", label: "阅读", icon: "book" },
   { kind: "chat", label: "聊天", icon: "chat" },
   { kind: "skills", label: "技能", icon: "sparkle" },
   { kind: "plugins", label: "插件", icon: "plug" },

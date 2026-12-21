@@ -26,7 +26,17 @@ export type IconName =
   | "book"
   | "paperclip"
   | "file"
-  | "panel-left";
+  | "panel-left"
+  | "chevron-left"
+  | "chevron-right"
+  | "zoom-in"
+  | "zoom-out"
+  | "fit"
+  | "fit-width"
+  | "crop"
+  | "quote"
+  | "maximize"
+  | "minimize";
 
 const paths: Record<IconName, ReactNode> = {
   chat: (
@@ -75,6 +85,8 @@ const paths: Record<IconName, ReactNode> = {
   ),
   "chevron-down": <path d="m6 9.5 6 6 6-6" />,
   "chevron-up": <path d="m6 14.5 6-6 6 6" />,
+  "chevron-left": <path d="m14.5 6-6 6 6 6" />,
+  "chevron-right": <path d="m9.5 6 6 6-6 6" />,
   sun: (
     <>
       <circle cx="12" cy="12" r="4" />
@@ -137,6 +149,47 @@ const paths: Record<IconName, ReactNode> = {
       <rect x="3" y="4" width="18" height="16" rx="2" />
       <path d="M9 4v16" />
     </>
+  ),
+  "zoom-in": (
+    <>
+      <circle cx="10.5" cy="10.5" r="6.5" />
+      <path d="m15.5 15.5 4.5 4.5M10.5 7.8v5.4M7.8 10.5h5.4" />
+    </>
+  ),
+  "zoom-out": (
+    <>
+      <circle cx="10.5" cy="10.5" r="6.5" />
+      <path d="m15.5 15.5 4.5 4.5M7.8 10.5h5.4" />
+    </>
+  ),
+  fit: (
+    <>
+      <path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3" />
+      <rect x="7" y="7" width="10" height="10" rx="1.4" />
+    </>
+  ),
+  "fit-width": (
+    <>
+      <path d="M3 5v14M21 5v14M7 12h10M10 9l-3 3 3 3M14 9l3 3-3 3" />
+    </>
+  ),
+  crop: (
+    <>
+      <path d="M6 3v13a2 2 0 0 0 2 2h13" />
+      <path d="M3 6h13a2 2 0 0 1 2 2v13" />
+    </>
+  ),
+  quote: (
+    <>
+      <path d="M9.5 6.5H6a2 2 0 0 0-2 2v3.2a2 2 0 0 0 2 2h1.5v.3c0 1.4-.8 2.4-2.2 2.8" />
+      <path d="M19 6.5h-3.5a2 2 0 0 0-2 2v3.2a2 2 0 0 0 2 2H17v.3c0 1.4-.8 2.4-2.2 2.8" />
+    </>
+  ),
+  maximize: (
+    <path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5" />
+  ),
+  minimize: (
+    <path d="M8 3v5H3M16 3v5h5M8 21v-5H3M16 21v-5h5" />
   ),
 };
 
