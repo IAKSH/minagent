@@ -498,7 +498,7 @@ node scripts/version.mjs               # 输出 tag（去前导 v）或 <base>-<
   （上传的图片/视频只做渲染展示，模型只能拿到附件路径，不能直接看到画面）。
 - 插件/MCP 管理器仍在 `src-tauri` 适配层（Rust 但与 Tauri 耦合）；若要可复用核心，
   可抽独立 runtime crate（`RuntimeEvent` + `RuntimeHost`）。
-- Android 应用内插件安装器未实现；通过 adb/开发脚本或构建期预置。
+- Android 应用内插件安装器未实现；通过 adb 安装到应用私有插件目录，或构建期预置。
 - Android PRoot 仅支持 arm64，仅 `run_command` 进入；MCP/插件/文件工具不跟随。rootfs 安装无进度/
   取消，依赖 GitHub 下载；真机上的 SELinux/seccomp、16 KB 页和 OEM 兼容性尚未验收，PRoot 不是沙盒。
 - 联网搜索默认走必应中国网页结构（非官方 API，可能受风控/改版影响）；`web_fetch` 不做 DNS

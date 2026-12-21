@@ -642,7 +642,7 @@ Android 64 位 debug APK 已在本地工具链验证（仅 `arm64-v8a` / `x86_64
 - 原生插件同进程运行，无崩溃隔离；后续可加桌面端子进程宿主。
 - 工具按顺序执行，未并行；未实现子 agent / Responses API / 多模态输入：图片、视频只用于展示，不能作为消息上传给模型。
 - MCP 仅支持客户端（stdio + Streamable HTTP），未实现服务端、prompts/resources/sampling、OAuth。
-- Android 应用内插件安装器未实现；当前通过 adb/开发脚本或构建期预置。
+- Android 应用内插件安装器未实现；当前通过 adb 安装到应用私有插件目录，或构建期预置。
 - Android PRoot 仅支持 arm64，仅 `run_command` 进入 PRoot；MCP/插件/文件工具不会跟随。rootfs 安装依赖 GitHub 下载，没有进度条/取消，真机兼容性（SELinux/seccomp、16 KB 页、OEM ptrace）尚需验证；PRoot 不是沙盒。
 - 前端无单元测试；桌面 UI 需人工验收。
 
