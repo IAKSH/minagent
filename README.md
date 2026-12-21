@@ -362,7 +362,7 @@ bash scripts/android-build.sh
 - 旧版单 Provider 配置会在读取时迁移为 v2，原 `context.context_window` 移入迁移出的模型；之后保存会写回新格式。旧会话一次性固定到迁移出的模型，不会因为修改默认模型而改变。
 - `default_model` 只决定新会话的初始模型；已有会话在输入框左下角切换，或保留它们创建时的选择。删除模型不会改写历史，引用它的会话会显示模型不可用，重新选择后继续。
 - 对话中的推理等级是会话级覆盖。模型的 `reasoning_effort` 是该模型的默认值；请求优先级为模型字段 → `extra_body` → 会话明确的推理等级。`extra_body` 会浅合并进请求体，但不能覆盖模型、消息、流、工具等请求形状字段。
-- `agent.notify_model_changes` 默认关闭。开启后，新建得到模型的会话以及切换模型/推理等级时会追加一条隐藏的 system 消息，说明当前状态或变化前后的 Provider、模型与等级；它只进入模型上下文，不计入聊天可见消息，并参与上下文估算与压缩。
+- `agent.notify_model_changes` 默认关闭。开启后，新建得到模型的会话以及切换模型/推理等级时会追加一条可见的 system 消息，在对话中以“系统消息”卡片显示，说明当前状态或变化前后的 Provider、模型与等级；它同时作为模型上下文消息发送，并参与上下文估算与压缩。
 - 模型通知按其发生位置作为 `system` 消息发送。只接受开头 `system` 消息的兼容服务会返回请求错误，应用不会擅自把它改写成用户消息或移动位置。
 - `web` 控制联网工具：`enabled` 默认关闭；`provider` 可选 `bing` 或 `searxng`（后者需填 `searxng_url`）；
   `max_results` 1–10、`timeout_secs` 5–120、`fetch_max_chars` 1000–200000。

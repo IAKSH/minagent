@@ -4,7 +4,7 @@ use uuid::Uuid;
 
 use crate::error::{Error, Result};
 use crate::model::ModelSelection;
-use crate::session::{Session, SessionEnvironment, SessionSummary};
+use crate::session::{Role, Session, SessionEnvironment, SessionSummary};
 
 #[derive(Clone, Debug)]
 pub struct SessionStore {
@@ -94,9 +94,9 @@ impl SessionStore {
         Ok(session)
     }
 
-    /// Pin sessions written before model selection existed. This is an
-    /// idempotent upgrade step and does not add model-change notices.
-    pub fn migrate_model_selection(&self, selection: Option<ModelSelection>) -> Result<usize> {
+    /// Upgrade old session files: pin the model and make model notices written
+    /// by the first implementation visible. This does not add new notices.
+    pub fn migrate_legacy_sessions(&self, selection: Option<ModelSelection>) -> Result<usize> {
         let mut migrated = 0;
         for entry in std::fs::read_dir(&self.dir)? {
             let Ok(entry) = entry else { continue };
@@ -114,13 +114,22 @@ impl SessionStore {
                     continue;
                 }
             };
-            if session.model_state_initialized {
-                continue;
+            let mut changed = false;
+            for message in &mut session.messages {
+                if message.role == Role::System && message.hidden {
+                    message.hidden = false;
+                    changed = true;
+                }
             }
-            session.model_selection = selection.clone();
-            session.model_state_initialized = true;
-            self.save(&session)?;
-            migrated += 1;
+            if !session.model_state_initialized {
+                session.model_selection = selection.clone();
+                session.model_state_initialized = true;
+                changed = true;
+                migrated += 1;
+            }
+            if changed {
+                self.save(&session)?;
+            }
         }
         Ok(migrated)
     }
@@ -236,7 +245,7 @@ mod tests {
             reasoning_effort: None,
         };
         assert_eq!(
-            store.migrate_model_selection(Some(selection.clone())).unwrap(),
+            store.migrate_legacy_sessions(Some(selection.clone())).unwrap(),
             1
         );
         let migrated: Session = serde_json::from_str(
@@ -251,12 +260,25 @@ mod tests {
             model_id: "other".to_string(),
             reasoning_effort: None,
         };
-        assert_eq!(store.migrate_model_selection(Some(other)).unwrap(), 0);
+        assert_eq!(store.migrate_legacy_sessions(Some(other)).unwrap(), 0);
         let unchanged: Session = serde_json::from_str(
             &std::fs::read_to_string(store.dir().join(format!("{legacy_id}.json"))).unwrap(),
         )
         .unwrap();
         assert_eq!(unchanged.model_selection, Some(selection));
+        std::fs::remove_dir_all(store.dir()).ok();
+    }
+
+    #[test]
+    fn makes_legacy_model_notices_visible() {
+        let store = temp_store();
+        let mut session = Session::new("/tmp/legacy");
+        session.append_system("model changed");
+        session.messages[0].hidden = true;
+        store.save(&session).unwrap();
+        assert_eq!(store.migrate_legacy_sessions(None).unwrap(), 0);
+        let stored = store.load(session.id).unwrap();
+        assert!(!stored.messages[0].hidden);
         std::fs::remove_dir_all(store.dir()).ok();
     }
 }

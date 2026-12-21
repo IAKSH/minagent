@@ -740,7 +740,7 @@ pub fn new_session(
         if let Some(selection) = session.model_selection.as_ref() {
             let model = config.model_view(Some(selection));
             if let Some(notice) = model_change_notice(None, &model) {
-                session.append_hidden_system(notice);
+                session.append_system(notice);
             }
         }
     }

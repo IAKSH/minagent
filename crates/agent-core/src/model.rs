@@ -264,7 +264,7 @@ pub fn apply_session_model_selection(
     if config.agent.notify_model_changes {
         let next_view = config.model_view(session.model_selection.as_ref());
         if let Some(notice) = model_change_notice(Some(&previous_view), &next_view) {
-            session.append_hidden_system(notice);
+            session.append_system(notice);
         }
     }
     true
@@ -362,7 +362,7 @@ mod tests {
         );
         assert_eq!(session.messages.len(), 1);
         assert_eq!(session.messages[0].role, crate::session::Role::System);
-        assert!(session.messages[0].hidden);
+        assert!(!session.messages[0].hidden);
         assert!(session.messages[0].content.contains("model-b"));
         assert!(session.messages[0].content.contains("切换为"));
 

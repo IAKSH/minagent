@@ -973,6 +973,48 @@ img {
   gap: 9px;
 }
 
+.message.system {
+  justify-content: center;
+}
+
+.system-notice {
+  width: min(100%, 760px);
+  padding: 9px 13px 10px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  background: var(--panel-2);
+}
+
+.system-notice-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 4px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.03em;
+}
+
+.system-notice-icon {
+  color: var(--accent);
+}
+
+.system-notice-meta {
+  color: var(--accent-ink);
+}
+
+.system-notice-body {
+  margin: 0;
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .message-footer {
   display: flex;
   flex-wrap: wrap;

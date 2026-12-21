@@ -723,10 +723,10 @@ export default function SettingsView({
                   })
                 }
               />
-              <span>新建会话及切换模型/推理等级时，向 Agent 添加系统消息</span>
+              <span>新建会话及切换模型/推理等级时，显示并发送系统消息</span>
             </label>
             <p className="hint">
-              默认关闭。系统消息说明当前或变化前后的模型与推理等级，只进入模型上下文，不显示成聊天气泡；关闭时不会删除已经写入的历史。
+              默认关闭。系统消息会显示在对话中，说明当前或变化前后的模型与推理等级，同时作为 system 消息进入模型上下文；关闭时不会删除已经写入的历史。
             </p>
             <label className="checkbox-line">
               <input

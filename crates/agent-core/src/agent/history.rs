@@ -86,10 +86,10 @@ mod tests {
     }
 
     #[test]
-    fn hidden_model_notice_keeps_system_role_and_position() {
+    fn model_notice_keeps_system_role_and_position() {
         let mut session = Session::new("/tmp/ws");
         session.append_user("hi".to_string());
-        session.append_hidden_system("switch notice");
+        session.append_system("switch notice");
         session.append_user("next".to_string());
         let messages = build_messages(&session, "system");
         assert_eq!(messages[1].role, "user");

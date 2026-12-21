@@ -36,7 +36,7 @@ pub fn run() {
             };
             let paths = Paths::resolve(&handle, &config)?;
             let sessions = SessionStore::new(&paths.sessions_dir)?;
-            if let Err(error) = sessions.migrate_model_selection(config.default_selection()) {
+            if let Err(error) = sessions.migrate_legacy_sessions(config.default_selection()) {
                 eprintln!("迁移会话模型选择失败: {error}");
             }
             #[cfg(not(target_os = "android"))]

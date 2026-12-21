@@ -4,6 +4,7 @@ import type { PluginsController } from "../lib/usePlugins";
 import type { Message, View } from "../types";
 import Attachments from "./Attachments";
 import CopyButton from "./CopyButton";
+import Icon from "./Icon";
 import Markdown from "./Markdown";
 import SlotItems from "./SlotItems";
 import ToolCard from "./ToolCard";
@@ -29,6 +30,20 @@ export default function MessageItem({
   plugins,
   navigate,
 }: Props) {
+  if (message.role === "system") {
+    return (
+      <article className="message system" role="note" aria-label="系统消息">
+        <div className="system-notice">
+          <div className="system-notice-head">
+            <Icon name="sliders" size={13} className="system-notice-icon" />
+            <span>系统消息</span>
+            <span className="system-notice-meta">已注入模型上下文</span>
+          </div>
+          <p className="system-notice-body">{message.content}</p>
+        </div>
+      </article>
+    );
+  }
   if (message.role === "user") {
     return (
       <article className="message user">

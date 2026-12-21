@@ -118,10 +118,8 @@ impl Message {
         message
     }
 
-    pub fn hidden_system(content: impl Into<String>) -> Self {
-        let mut message = Self::base(Role::System, content.into());
-        message.hidden = true;
-        message
+    pub fn system(content: impl Into<String>) -> Self {
+        Self::base(Role::System, content.into())
     }
 }
 
@@ -310,8 +308,8 @@ impl Session {
         message
     }
 
-    pub fn append_hidden_system(&mut self, content: impl Into<String>) -> Message {
-        let message = Message::hidden_system(content);
+    pub fn append_system(&mut self, content: impl Into<String>) -> Message {
+        let message = Message::system(content);
         self.messages.push(message.clone());
         self.touch();
         message
@@ -424,7 +422,7 @@ impl Session {
         let mut notices = Vec::new();
         while matches!(
             self.messages.last(),
-            Some(message) if message.role == Role::System && message.hidden
+            Some(message) if message.role == Role::System
         ) {
             if let Some(message) = self.messages.pop() {
                 notices.push(message);
@@ -493,7 +491,7 @@ mod tests {
     fn retry_preserves_trailing_model_system_notices() {
         let mut session = Session::new("/tmp");
         session.append_user("hi".to_string());
-        session.append_hidden_system("model changed");
+        session.append_system("model changed");
         assert_eq!(
             session
                 .messages
@@ -505,7 +503,7 @@ mod tests {
         assert!(!session.retry_prepare().unwrap());
         assert_eq!(session.messages.len(), 2);
         assert_eq!(session.messages[1].role, Role::System);
-        assert!(session.messages[1].hidden);
+        assert!(!session.messages[1].hidden);
     }
 
     #[test]
@@ -514,7 +512,7 @@ mod tests {
         session.append_user("hi".to_string());
         session.append_assistant(String::new(), None, vec![tool_call("call_1")]);
         session.append_tool("call_1", "ok", false);
-        session.append_hidden_system("model changed");
+        session.append_system("model changed");
         session.retry_prepare().unwrap();
         // Completed tool round remains, and the notice stays after it.
         assert_eq!(session.messages.len(), 4);
@@ -523,7 +521,7 @@ mod tests {
         let mut incomplete = Session::new("/tmp");
         incomplete.append_user("hi".to_string());
         incomplete.append_assistant(String::new(), None, vec![tool_call("call_1")]);
-        incomplete.append_hidden_system("model changed");
+        incomplete.append_system("model changed");
         incomplete.drop_incomplete_tail();
         assert_eq!(incomplete.messages.len(), 2);
         assert_eq!(incomplete.messages[0].role, Role::User);

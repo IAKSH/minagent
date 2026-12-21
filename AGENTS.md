@@ -216,8 +216,9 @@ node scripts/version.mjs               # 输出 tag（去前导 v）或 <base>-<
   API Key 与名称。API Key 留空时各自回退 `OPENAI_API_KEY`。
 - `default_model` 只用于新会话。会话创建后固定 `model_selection`（模型和推理等级），修改默认
   模型不会影响旧会话。新文件用 `model_state_initialized` 区分"已初始化但没有模型"和待迁移
-  旧文件；启动时 `SessionStore::migrate_model_selection` 把旧会话固定到迁移出的旧默认模型，
-  不写模型通知。没有模型就是没有模型，**不得**自动取第一个模型或回退默认值。
+  旧文件；启动时 `SessionStore::migrate_legacy_sessions` 把旧会话固定到迁移出的旧默认模型，
+  并把旧版本隐藏的模型通知改为可见，不新写模型通知。没有模型就是没有模型，**不得**自动取
+  第一个模型或回退默认值。
 - 运行、重试、压缩都先在会话空闲租约内解析会话选择的模型，再为该回合构造模型快照。Agent 和
   `OpenAiClient` 使用这个快照；上下文计量、阈值、压缩摘要和聊天请求都用同一模型，不再从全局
   `Config` 取模型参数。设置保存、删除模型等只影响之后的回合；正在运行的回合继续用快照。
@@ -225,11 +226,12 @@ node scripts/version.mjs               # 输出 tag（去前导 v）或 <base>-<
   默认值；`set_session_reasoning` 只改等级。两者都检查目标会话未运行（其他会话运行不影响），
   并在单次会话写入中更新选择、按开关生成通知。前端禁用不是并发保护。
 - Agent 配置 `notify_model_changes` 默认关闭。开启时，新建会话若得到模型，或会话选择/推理等级
-  实际改变，Rust 追加隐藏的 `Role::System` 消息，记录旧、新 Provider/模型/等级（首次选择只报
-  当前）。设置页改默认值、改参数、重试、压缩和迁移都不生成通知；关闭不删除已有消息。通知只进入
-  模型上下文，不显示为聊天消息，但要更新所有 `Role` 分支（历史序列化、估算、压缩、界面过滤）
-  并保持其在历史中的位置。尾部清理和重试必须先暂存再恢复尾部 system 通知，否则通知会遮住未完成
-  的工具调用。
+  实际改变，Rust 追加可见的 `Role::System` 消息，记录旧、新 Provider/模型/等级（首次选择只报
+  当前）。设置页改默认值、改参数、重试、压缩和迁移都不生成通知；关闭不删除已有消息。通知在
+  对话中渲染为普通用户可见的系统消息卡片，同时进入模型上下文；要更新所有 `Role` 分支（历史
+  序列化、估算、压缩、界面渲染）并保持其在历史中的位置。只有没有任何用户/助手消息时仍显示空会话
+  引导，不能因系统消息把会话设置入口隐藏。尾部清理和重试必须先暂存再恢复尾部 system 消息，
+  否则通知会遮住未完成的工具调用。
 - 会话视图里的 `context` 可为空，`model` 由后端解析。所选模型被删除时历史仍可读，界面显示不可用，
   发送/重试/压缩拒绝并提示重选；不要用别的模型窗口计算上下文。Provider/模型的 ID 是会话引用键，
   不可变；保存时校验唯一性、名称、URL、范围与 extra_body 对象。
@@ -256,7 +258,7 @@ node scripts/version.mjs               # 输出 tag（去前导 v）或 <base>-<
 
 - `Session.workspace` 是宿主机目录，`Session.environment` 默认 `native`，可为 Android PRoot
   rootfs id。所有平台都能在空会话里改工作区；只有 Android arm64 且运行时/rootfs 可用时才能选
-  PRoot。`update_session_setup` 只允许没有非 system 消息的会话（隐藏的模型配置通知不影响），发送首条消息后锁定；
+  PRoot。`update_session_setup` 只允许没有非 system 消息的会话（模型配置系统消息不影响），发送首条消息后锁定；
   会话设置、重命名、删除只检查**目标会话**是否正在运行，不因其他会话运行而阻塞。
 - **多会话并行**：`AppState.runs` 是 `Mutex<HashMap<Uuid, CancellationToken>>`，每个会话最多
   一个运行租约（`RunSlot` 在 Drop 时移除），不同会话可同时运行。运行事件统一经

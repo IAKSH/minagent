@@ -67,12 +67,12 @@ export default function ChatView({
   const visibleMessages = useMemo(
     () =>
       messages.filter(
-        (message) =>
-          message.role !== "tool" &&
-          message.role !== "system" &&
-          !message.hidden,
+        (message) => message.role !== "tool" && !message.hidden,
       ),
     [messages],
+  );
+  const hasConversation = visibleMessages.some(
+    (message) => message.role !== "system",
   );
 
   // 工具卡属于某条 assistant 消息（按 tool_call_id 对应）；运行中的状态先由
@@ -122,7 +122,7 @@ export default function ChatView({
       lastSessionRef.current = sessionId;
       atBottomRef.current = true;
     }
-    if (visibleMessages.length === 0) {
+    if (!hasConversation) {
       element.scrollTop = 0;
       atBottomRef.current = true;
       return;
@@ -132,6 +132,7 @@ export default function ChatView({
     }
   }, [
     sessionId,
+    hasConversation,
     visibleMessages.length,
     sessionBusy,
     sessionBusy ? agent.streamingText : "",
@@ -208,11 +209,25 @@ export default function ChatView({
       <div className={`chat-body ${agent.statsOpen ? "with-stats" : ""}`}>
         <div
           className={`messages ${
-            visibleMessages.length === 0 && !sessionBusy ? "is-empty" : ""
+            !hasConversation && !sessionBusy ? "is-empty" : ""
           }`}
           ref={scrollRef}
         >
-          {visibleMessages.length === 0 && !sessionBusy ? (
+          {visibleMessages.map((message) => (
+            <MessageItem
+              key={message.id}
+              message={message}
+              toolResults={toolResults}
+              liveTools={liveTools}
+              busy={sessionBusy}
+              showReasoning={showReasoning}
+              sessionId={agent.session?.id ?? ""}
+              plugins={plugins}
+              navigate={navigate}
+            />
+          ))}
+
+          {!hasConversation && !sessionBusy ? (
             <div className="empty-state">
               <div className="empty-mark" aria-hidden="true">
                 ✻
@@ -253,20 +268,6 @@ export default function ChatView({
               </div>
             </div>
           ) : null}
-
-          {visibleMessages.map((message) => (
-            <MessageItem
-              key={message.id}
-              message={message}
-              toolResults={toolResults}
-              liveTools={liveTools}
-              busy={sessionBusy}
-              showReasoning={showReasoning}
-              sessionId={agent.session?.id ?? ""}
-              plugins={plugins}
-              navigate={navigate}
-            />
-          ))}
 
           {sessionBusy &&
           (agent.streamingText ||
