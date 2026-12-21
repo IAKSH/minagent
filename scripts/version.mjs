@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // 解析 MinAgent 构建版本号：
 //   - tag 构建：使用 tag 名（允许 v 前缀，去掉后必须是 SemVer）
-//   - 非 tag 构建：<base>-dev.<commit 短哈希>
+//   - 非 tag 构建：<base>-<commit 短哈希>
+//   - 本地工作区有未提交修改（或未跟踪文件）时追加 -dirty
 // 版本会被注入 Tauri 配置（--config），并用于产物文件名。
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -111,14 +112,22 @@ function shortShaOf(value) {
   return value.slice(0, 7).toLowerCase();
 }
 
-function devVersion(baseVersion, sha) {
+function commitVersion(baseVersion, sha) {
   assertSemver(baseVersion);
-  return `${baseVersion}-dev.${shortShaOf(sha)}`;
+  return `${baseVersion}-${shortShaOf(sha)}`;
+}
+
+function appendDirty(version, dirty) {
+  if (!dirty) return version;
+  const buildIndex = version.indexOf("+");
+  if (buildIndex === -1) return `${version}-dirty`;
+  return `${version.slice(0, buildIndex)}-dirty${version.slice(buildIndex)}`;
 }
 
 /**
  * 纯函数解析版本，便于测试。
  * 优先级：显式 override > tag > 传入 sha > 本地 tags/shortSha。
+ * dirty 仅影响非 override 的结果；override 按调用方给出的版本原样使用。
  */
 export function resolveVersionFromInfo({
   baseVersion,
@@ -128,6 +137,7 @@ export function resolveVersionFromInfo({
   sha,
   tags = [],
   shortSha,
+  dirty = false,
 } = {}) {
   assertSemver(baseVersion);
 
@@ -138,11 +148,11 @@ export function resolveVersionFromInfo({
     if (typeof refName !== "string" || refName.trim() === "") {
       throw new Error("GITHUB_REF_TYPE=tag 但缺少 tag 名");
     }
-    return normalizeTagVersion(refName.trim());
+    return appendDirty(normalizeTagVersion(refName.trim()), dirty);
   }
-  if (sha) return devVersion(baseVersion, sha);
-  if (tags.length > 0) return selectHighestTag(tags);
-  if (shortSha) return devVersion(baseVersion, shortSha);
+  if (sha) return appendDirty(commitVersion(baseVersion, sha), dirty);
+  if (tags.length > 0) return appendDirty(selectHighestTag(tags), dirty);
+  if (shortSha) return appendDirty(commitVersion(baseVersion, shortSha), dirty);
   throw new Error("无法确定版本号：既没有 tag，也没有 commit 哈希");
 }
 
@@ -162,15 +172,17 @@ function git(args) {
 
 function resolveLocalFooter() {
   try {
+    const dirty =
+      git(["status", "--porcelain", "--untracked-files=normal"]).length > 0;
     const tags = git(["tag", "--points-at", "HEAD"])
       .split(/\r?\n/)
       .map((line) => line.trim())
       .filter(Boolean);
     if (tags.length > 0) {
-      return { tags };
+      return { tags, dirty };
     }
     const sha = git(["rev-parse", "--short=7", "HEAD"]);
-    return { shortSha: sha };
+    return { shortSha: sha, dirty };
   } catch (error) {
     throw new Error(
       `无法通过 git 获取版本（${error.message}）。请传入 MINAGENT_BUILD_VERSION，或在完整 git 仓库中构建`,

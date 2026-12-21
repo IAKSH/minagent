@@ -67,7 +67,7 @@ pnpm build           # 类型检查 + 前端构建
 pnpm tauri dev       # 开发运行（需要 GTK/WebKit 等系统依赖）
 ```
 
-`pnpm tauri build` 会先自动执行 `pnpm build`。版本号由 `scripts/version.mjs` 统一解析：tag 构建使用去掉前导 `v` 的 SemVer tag（如 `v0.2.0` → `0.2.0`），无 tag 构建使用 `<基础版本>-dev.<commit 短哈希>`（如 `0.1.0-dev.c8534c0`）。`MINAGENT_BUILD_VERSION` 可覆盖版本，但必须是合法 SemVer。构建脚本通过 Tauri `--config` 注入版本，产物文件名也包含版本号；设置页「应用信息」显示同一版本。
+`pnpm tauri build` 会先自动执行 `pnpm build`。版本号由 `scripts/version.mjs` 统一解析：tag 构建使用去掉前导 `v` 的 SemVer tag（如 `v0.2.0` → `0.2.0`），无 tag 构建使用 `<基础版本>-<commit 短哈希>`（如 `0.1.0-c8534c0`）；本地工作区有未提交修改（含未跟踪文件）时追加 `-dirty`，例如 `0.1.0-20d1dad-dirty`。`MINAGENT_BUILD_VERSION` 可覆盖版本（按原值使用，不追加 `-dirty`），但必须是合法 SemVer。构建脚本通过 Tauri `--config` 注入版本，产物文件名也包含版本号；设置页「应用信息」显示同一版本。
 
 三平台构建命令与产物（`<profile>` 为 `release` 或 `debug`）：
 
@@ -84,7 +84,7 @@ pnpm tauri dev       # 开发运行（需要 GTK/WebKit 等系统依赖）
 `.github/workflows/build.yml` 在 push 分支、PR 和手动 `workflow_dispatch` 时并行构建 Linux、Windows、Android 三个平台的 **debug** 产物，并上传为 workflow artifacts；push 任意 tag 时额外校验版本并创建/更新 GitHub Release，上传同一组产物。
 
 - tag 必须是 SemVer（允许可选 `v` 前缀，如 `v0.2.0`、`0.2.0-rc.1`）；非 SemVer tag 会在版本解析阶段失败。
-- 非 tag 构建（分支、PR）使用 `<基础版本>-dev.<7 位 commit 哈希>`；GitHub Release 保留原始 tag 名。
+- 非 tag 构建（分支、PR）使用 `<基础版本>-<7 位 commit 哈希>`；本地工作区有未提交修改时追加 `-dirty`。GitHub Release 保留原始 tag 名。
 - 产物均为未签名 debug 构建：Windows 使用 `--no-sign`，Android 使用 debug 签名；不需要配置 Secrets。
 - 工作流缓存 pnpm store、Cargo、Gradle 与 PRoot 下载缓存；不缓存 `target`、`dist-artifacts` 和生成的 Android 工程。
 

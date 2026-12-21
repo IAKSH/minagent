@@ -163,10 +163,10 @@ CI=true pnpm tauri android build --debug --apk --config .cache/build-version.jso
 
 ```bash
 node --test scripts/version.test.mjs   # 版本解析单测
-node scripts/version.mjs               # 输出 tag（去前导 v）或 <base>-dev.<sha7>
+node scripts/version.mjs               # 输出 tag（去前导 v）或 <base>-<sha7>[-dirty]
 ```
 
-- 所有打包脚本共用 `scripts/version.mjs`，通过 Tauri `--config .cache/build-version.json` 注入版本（设置页/Windows 资源/Android versionName/安装包命名），产物名带版本号。`MINAGENT_BUILD_VERSION` 可覆盖（必须 SemVer）。
+- 所有打包脚本共用 `scripts/version.mjs`，通过 Tauri `--config .cache/build-version.json` 注入版本（设置页/Windows 资源/Android versionName/安装包命名），产物名带版本号。非 tag 构建为 `<base>-<sha7>`；本地工作区有未提交修改（含未跟踪文件）时追加 `-dirty`。`MINAGENT_BUILD_VERSION` 可覆盖（必须 SemVer，按原值使用，不追加 `-dirty`）。
 - `.github/workflows/build.yml` 在 push 分支、PR、workflow_dispatch 构建 Linux/Windows/Android debug 产物并上传 artifacts；push tag 时校验 SemVer 并创建/更新 GitHub Release。Windows/Android 为未签名 debug 构建，无需 Secrets。
 
 ## 已知环境/平台坑

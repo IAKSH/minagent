@@ -67,7 +67,7 @@ test("branch/PR ref uses short commit hash", () => {
       refName: "feature",
       sha: SHA,
     }),
-    "0.1.0-dev.c8534c0",
+    "0.1.0-c8534c0",
   );
   assert.equal(
     resolveVersionFromInfo({
@@ -75,7 +75,7 @@ test("branch/PR ref uses short commit hash", () => {
       refType: "branch",
       sha: SHA.toUpperCase(),
     }),
-    "0.1.0-dev.c8534c0",
+    "0.1.0-c8534c0",
   );
 });
 
@@ -149,7 +149,65 @@ test("local without tags uses shortSha", () => {
       baseVersion: BASE,
       shortSha: "c8534c0",
     }),
-    "0.1.0-dev.c8534c0",
+    "0.1.0-c8534c0",
+  );
+});
+
+test("dirty workspace appends -dirty to commit versions", () => {
+  const dirtyBranch = resolveVersionFromInfo({
+    baseVersion: BASE,
+    refType: "branch",
+    sha: SHA,
+    dirty: true,
+  });
+  assert.equal(dirtyBranch, "0.1.0-c8534c0-dirty");
+  assert.equal(isSemver(dirtyBranch), true);
+  assert.equal(
+    resolveVersionFromInfo({
+      baseVersion: BASE,
+      shortSha: "c8534c0",
+      dirty: true,
+    }),
+    "0.1.0-c8534c0-dirty",
+  );
+});
+
+test("dirty workspace appends -dirty to tag versions before build metadata", () => {
+  assert.equal(
+    resolveVersionFromInfo({
+      baseVersion: BASE,
+      refType: "tag",
+      refName: "v1.2.3",
+      dirty: true,
+    }),
+    "1.2.3-dirty",
+  );
+  assert.equal(
+    resolveVersionFromInfo({
+      baseVersion: BASE,
+      tags: ["v1.2.0", "v1.2.0-rc.1"],
+      dirty: true,
+    }),
+    "1.2.0-dirty",
+  );
+  const withBuild = resolveVersionFromInfo({
+    baseVersion: BASE,
+    refType: "tag",
+    refName: "v1.2.3+build.5",
+    dirty: true,
+  });
+  assert.equal(withBuild, "1.2.3-dirty+build.5");
+  assert.equal(isSemver(withBuild), true);
+});
+
+test("explicit override is not modified by dirty", () => {
+  assert.equal(
+    resolveVersionFromInfo({
+      baseVersion: BASE,
+      override: "1.2.3",
+      dirty: true,
+    }),
+    "1.2.3",
   );
 });
 
