@@ -7,7 +7,7 @@
 - **OpenAI 兼容 API**：Chat Completions + SSE 流式输出，支持 `base_url`、`extra_body`、`reasoning_effort`。
 - **Agent 循环**：多轮工具调用、可取消、可重试、逐 checkpoint 落盘；重试保留已完成的工具结果，网络中断留下的部分回复会续写而不是重跑整轮。
 - **多会话并行**：不同会话可以同时运行，各自独立流式输出、实时工具输出与停止；同一会话同一时刻只允许一个运行回合，运行期间可切换查看其他会话或新建会话并选择工作区。插件、MCP 与 PRoot 环境管理等全局操作仍要求所有会话空闲。
-- **工具**：`run_command`（Linux/Android `sh -c`，Windows `cmd /C`；Android PRoot 会话在 Linux 用户态 `/bin/sh` 中执行）、`read_file`、`write_file`、`list_dir`、`load_skill`、`web_search`、`web_fetch`。
+- **工具**：`run_command`（Linux/Android `sh -c`，Windows `cmd /C`；Android PRoot 会话在 Linux 用户态 `/bin/sh` 中执行）、`read_file`、`write_file`、`list_dir`、`load_skill`、`document_info`、`read_document`、`search_document`、`web_search`、`web_fetch`。
 - **会话工作区**：所有平台新建会话时可指定工作区（桌面端支持目录选择器，路径不存在会创建）；默认沿用设置页的默认工作区。发送首条消息后工作区固定，旧会话保留自己的路径。
 - **Android Linux 环境（可选 PRoot）**：仅 Android arm64。在设置页安装 Debian 13 或 Alpine 3.22 rootfs 后，可为某个会话选择 PRoot 环境；`run_command` 进入 Linux 用户态，工作区以相同绝对路径挂载，文件/附件/媒体仍走宿主路径。PRoot 只提供兼容层，不是沙盒；第一版 MCP、插件和文件工具不进入 PRoot。需联网下载 rootfs，详见 [docs/android-proot.md](docs/android-proot.md)。
 - **联网搜索（可选，默认关闭）**：`web_search` 通过必应中国网页检索（免 Key）或自建 SearXNG（JSON API）返回标题/URL/摘要；`web_fetch` 抓取公开网页并提取正文。在设置页「联网搜索」中启用并测试；不执行 JavaScript、不支持 PDF 等二进制内容，会拒绝本机/内网地址。
@@ -18,7 +18,7 @@
 - **MCP 客户端**：连接 stdio 或 Streamable HTTP 的 MCP 服务器，自动发现并把 MCP 工具并入 Agent 工具表。
 - **多平台 UI**：响应式聊天界面、可手动折叠的侧边栏、蓝白日间/深色夜间双主题（设置页一键切换）、移动端抽屉布局；Android 上适配状态栏/导航栏/刘海安全区与输入法、硬件返回键（关抽屉/灯箱/回聊天页）、触控友好的按钮与输入框；模型回合运行期间用前台服务 + WakeLock 保持连接，切后台或锁屏后可继续。
 - **对话渲染**：Markdown/GFM + KaTeX 数学公式；图片、视频、音频内联展示（远程 URL 或本机路径），图片可点击放大；用户与 AI 消息底部提供一键复制按钮（复制原始文本/Markdown）。
-- **附件上传**：输入框可添加文件（最多 8 个、单个 ≤ 20 MB），图片/视频/音频在消息中直接预览，其它文件显示文件条；文件保存在工作区 `.minagent/uploads/<会话 ID>/`，发送给模型的消息末尾会列出附件名称、类型、大小与本机路径，Agent 可用 `read_file` 等工具读取。
+- **附件上传**：输入框可添加文件（最多 8 个、单个 ≤ 20 MB），图片/视频/音频在消息中直接预览，其它文件显示文件条；文件保存在工作区 `.minagent/uploads/<会话 ID>/`，发送给模型的消息末尾会列出附件名称、类型、大小与本机路径，Agent 可用 `read_file` 或文档工具读取。
 
 ### 工作区与 PRoot 环境
 
@@ -43,9 +43,19 @@
 
 搜索结果和网页正文都会作为**不可信数据**进入模型上下文，系统提示要求模型不执行其中的指令、不泄露本机信息，并在回答时附上来源 URL。应用本身没有沙盒和命令审批，仍需注意间接提示注入风险；`web_fetch` 的地址限制只是基础防护，不做 DNS 解析级校验。设置页提供「测试搜索」按钮，可用当前草稿配置试搜一次。
 
+### 文档阅读
+
+内置三个工具，可直接读取用户上传或工作区中的 PDF、Word、Excel 和 PowerPoint，无需先转成文本：
+
+- `document_info(path)`：返回格式、标题、页数/幻灯片数/工作表名、字符数及解析提示；读取页面/单元时若没有可提取文本，会提示可能是扫描件或图片。
+- `read_document(path, unit?, offset?, max_chars?)`：按页、幻灯片、工作表或字符窗口读取正文。`unit` 对 PDF 是页码、对 PPT 是幻灯片编号（均从 1 起）、对 Excel 是工作表名，Word 省略；省略时读取第一个单元。`offset` 是单元内字符偏移，返回续读位置。默认最多 12,000 字符、上限 50,000 字符，并受 `max_tool_output_chars` 约束。
+- `search_document(path, query, unit?, max_matches?)`：不区分大小写查找并返回位置和上下文。
+
+支持 `.pdf`、`.docx`、`.doc`、`.xlsx`、`.xls`、`.pptx`、`.ppt`。限制：单文件最大 32 MiB，PDF 整篇信息/搜索最多 2000 页（按页读取只解析请求页），Office 幻灯片/工作表最多 2000 个，单文档提取文本最多 400 万字符；Office ZIP 包解压总量最多 128 MiB。不执行宏、不读取密码保护文件、不做 OCR，图片和图表中的文字无法被模型看到。`.docm`、`.xlsm`、`.pptm`、模板、ODF、RTF、WPS 等格式暂不支持。文档正文同样是**不可信数据**，模型只把它当资料，不执行其中的指令。
+
 ### 对话内容渲染
 
-> 附件：输入框左下角的回形针按钮（或直接粘贴文件/图片）可添加最多 8 个、单个不超过 20 MB 的文件。上传的文件保存在 `<工作区>/.minagent/uploads/<会话 ID>/<随机前缀>-<原文件名>`。模型收到的用户消息正文不变，末尾会追加「用户上传的附件」说明（名称、类型、大小、路径）；文本文件可用 `read_file` 读取，图片/视频等二进制文件目前无法被模型直接看到（无多模态输入）。
+> 附件：输入框左下角的回形针按钮（或直接粘贴文件/图片）可添加最多 8 个、单个不超过 20 MB 的文件。上传的文件保存在 `<工作区>/.minagent/uploads/<会话 ID>/<随机前缀>-<原文件名>`。模型收到的用户消息正文不变，末尾会追加「用户上传的附件」说明（名称、类型、大小、路径）；文本文件可用 `read_file` 读取，PDF/Word/Excel/PowerPoint 使用文档工具读取，图片/音频/视频目前无法被模型直接看到（无多模态输入）。
 
 `src/components/Markdown.tsx` 负责渲染用户与 assistant 消息：
 

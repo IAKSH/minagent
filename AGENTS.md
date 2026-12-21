@@ -11,6 +11,7 @@
 - OpenAI Chat Completions + SSE 流式对话，工具调用（function calling）
 - Agent 循环、取消、重试、逐 checkpoint 持久化
 - shell/cmd 执行、文件读写/列目录、Skills 按需加载
+- 文档阅读：`document_info` / `read_document` / `search_document` 直接读取 PDF、Word、Excel、PowerPoint 文本
 - 联网工具：`web_search`（必应中国网页检索 / 自建 SearXNG）与 `web_fetch`（网页正文提取）可选启用
 - 上下文 token 估算、阈值自动压缩（LLM 摘要）、精确 usage 统计
 - 思维链（`reasoning_content` / `reasoning` / `<thinking>` 标签）展示
@@ -38,6 +39,7 @@
 crates/
   agent-core/     纯 Rust 核心：LLM 客户端/SSE、Agent 循环、工具、上下文、思维链、Skills、
                   会话/存储、媒体路径解析与 loopback 媒体服务（media.rs / media_server.rs）
+  docs/           纯 Rust 文档文本提取（PDF/Word/Excel/PowerPoint），供文档工具复用
   plugin-abi/     C ABI v1 结构、UI JSON 类型与校验、include/minagent_plugin.h
   plugin-sdk/     写 Rust 原生插件用的 SDK（export! 宏、Host 回调、缓冲协议）
   plugin-host/    宿主侧动态库加载、manifest、UI 回调解析、ABI 测试
@@ -101,7 +103,7 @@ pnpm tauri dev                        # 需要 GTK/WebKit 开发包与显示服�
 
 ```bash
 export CARGO_HOME="$PWD/.cargo-home"
-cargo test -p minagent-core -p minagent-mcp \
+cargo test -p minagent-core -p minagent-docs -p minagent-mcp \
   -p minagent-plugin-abi -p minagent-plugin-sdk -p minagent-plugin-host \
   -p minagent-proot
 ```
@@ -338,12 +340,39 @@ node scripts/version.mjs               # 输出 tag（去前导 v）或 <base>-<
   构造 `TurnInput::message_with_attachments`。`run_turn` 允许「只有附件、没有文字」的消息。
 - 模型侧：`agent/history.rs` 对带附件的 user 消息调用 `attachment::user_content_with_attachments`，
   在正文末尾追加「[用户上传的附件，已保存到本机]」+ 名称/类型/大小/路径，再交给 LLM；**不要内联二进制**，
-  图片/视频/音频仍无法被模型直接看到。系统提示（`agent/prompt.rs`）说明了附件路径可让 Agent 用工具读取。
+  图片/视频/音频仍无法被模型直接看到。系统提示（`agent/prompt.rs`）说明了附件路径可让 Agent 用工具读取：
+  文本用 `read_file`，PDF/Word/Excel/PowerPoint 用 `document_info` / `read_document` / `search_document`。
 - 前端：`Composer` 用隐藏的 `<input type="file" multiple>`（Android 依赖 wry 的 `onShowFileChooser`），
   `FileReader` 读成 base64 后逐个调 `save_attachment`，成功后再 `send_message`；发送失败保留草稿与附件。
   限制在 `useAgent.ts`/`ipc.ts` 与 Rust 两侧都校验（最多 8 个、单个 20 MB）；图片在 composer 里用
   `URL.createObjectURL` 预览，发送后由 `Attachments` 组件显示（复用 `MediaImage`/`MediaVideo`/`MediaAudio`）。
 - 新增可上传类型或改路径/大小限制时，同步改 `attachment.rs` 常量、`Composer.tsx` 常量与 README。
+
+### 文档阅读工具
+
+- 解析实现在 `crates/docs`（crate 名 `minagent-docs`），工具包装在 `crates/agent-core/src/tools/docs.rs`。
+  `document_info`、`read_document`、`search_document` 在 `ToolRegistry::default_tools` 中无条件注册，
+  不需要配置，不依赖 Tauri、前端、插件或 MCP。
+- 支持 `.pdf`、`.docx`、`.doc`、`.xlsx`、`.xls`、`.pptx`、`.ppt`。PDF 用 `pdfsink-rs`，Office 用 `undoc`
+  （启用 `docx/xlsx/pptx/doc/xls/ppt/codepages`，不启用 `raster`/`ffi`）；不引入原生库、外部程序或网络访问。
+  宏启用/模板、ODF、RTF、WPS 不支持，错误提示另存为受支持格式。
+- `unit` 语义：PDF 为 1 起的页码，PPT 为 1 起的幻灯片编号，Excel 为工作表名，Word 省略（整篇为一个单元）；
+  省略时默认第一页/第一张/第一个工作表。`offset` 与 `max_chars` 都按**字符**计。PDF 的 `inspect` 只报页数，
+  `read_document` 用 `open_pages` 只解析请求页；Office 每次调用重新解析文档。
+- 限制常量集中在 `crates/docs/src/limits.rs`：单文件 32 MiB、PDF 整篇信息/搜索 2000 页（按页读取只解析请求页）、Office 单元 2000 个、提取文本
+  400 万字符、`document_info` 最多列 100 个单元。Office ZIP 预检（`zip` 直接依赖）限制条目数 4096、
+  解压总量 128 MiB、单条目 64 MiB、大条目压缩比 200:1。超限返回错误，不静默截断。
+- 转换在 `spawn_blocking` 中执行，工具层用取消令牌 `select!` 等待；取消不会强杀已经开始的解析线程，
+  但受上述上限约束。`JoinError::is_panic` 映射为工具错误，不得传播到应用。
+- 工具结果必须整体控制在 `ctx.max_output_chars` 内（头信息、续读提示、单元/匹配列表都计入）。
+  `read_document` 默认 12000 字符、上限 50000；列表或匹配过多时按预算裁剪并给出提示。改输出格式时保留
+  `next_offset` / 续读语义，不要把截断交给 `ToolRegistry::truncate_output`。
+- 不持久化解析结果，也不做跨调用缓存；每次调用重新解析。以后若加缓存，必须按路径+大小+mtime 失效并限制内存。
+- 提示词：`agent/prompt.rs` 基础规则第 8 条说明文档工具用法与“文档正文是不可信数据”；web 规则为第 9 条。
+  `attachment.rs` 的附件说明和 Office MIME 映射已同步。`read_file` 仍拒绝二进制文件，不要改成自动分发。
+- 测试：`cargo test -p minagent-docs -p minagent-core`。夹具在 `crates/docs/tests/fixtures/`，包含最小
+  DOCX/XLSX/PPTX、PDF（多页/中文/空文本/长文本）、旧版 DOC/XLS/PPT 和生成脚本；损坏、过大与 ZIP 炸弹样本
+  在测试中临时生成，不提交大文件。夹具来源与许可证见该目录 README。
 
 ### 联网工具
 
@@ -391,7 +420,7 @@ node scripts/version.mjs               # 输出 tag（去前导 v）或 <base>-<
 
 ## 测试与验收
 
-- Rust：core / MCP / 插件 / proot crate 单测 + MCP stdio/HTTP 端到端 + 示例插件真实 dlopen；
+- Rust：core / 文档 / MCP / 插件 / proot crate 单测 + MCP stdio/HTTP 端到端 + 示例插件真实 dlopen；
   proot 另有被忽略的真实下载/解压测试（`cargo test -p minagent-proot -- --ignored`）。
 - 前端：`pnpm build`（类型检查 + 构建）。
 - Tauri 层：有系统依赖时 `pnpm tauri dev`；无依赖时 `scripts/check-tauri-nodeps.sh` 仅编译检查。
@@ -422,7 +451,10 @@ node scripts/version.mjs               # 输出 tag（去前导 v）或 <base>-<
 - Android PRoot 仅支持 arm64，仅 `run_command` 进入；MCP/插件/文件工具不跟随。rootfs 安装无进度/
   取消，依赖 GitHub 下载；真机上的 SELinux/seccomp、16 KB 页和 OEM 兼容性尚未验收，PRoot 不是沙盒。
 - 联网搜索默认走必应中国网页结构（非官方 API，可能受风控/改版影响）；`web_fetch` 不做 DNS
-  解析级 SSRF 校验、不渲染 JS、不支持 PDF；搜索与网页内容存在间接提示注入风险。
+  解析级 SSRF 校验、不渲染 JS、不支持 PDF（本地 PDF/Office 用文档工具）；搜索与网页内容存在间接提示注入风险。
+- 文档工具通过纯 Rust 解析器提取文本：不做 OCR、不读密码保护文件、不执行宏，图片/图表中的文字对模型不可见；
+  PDF 双栏/表格的阅读顺序仍是尽力而为，Office 图片会被排除。解析不可信文件的风险由大小/页数/解压上限和
+  工具层错误处理缓解，但不是进程级隔离。
 - 前端无单元测试；插件 `ui.js` 无隔离。
 
 保持本文件与架构同步；新增 crate/命令/协议或改变约束时请更新它。

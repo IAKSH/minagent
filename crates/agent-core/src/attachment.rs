@@ -180,6 +180,12 @@ fn guess_mime(name: &str) -> String {
         "yaml" | "yml" => "text/yaml",
         "xml" => "application/xml",
         "pdf" => "application/pdf",
+        "doc" => "application/msword",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls" => "application/vnd.ms-excel",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ppt" => "application/vnd.ms-powerpoint",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         "zip" => "application/zip",
         _ => "application/octet-stream",
     };
@@ -213,7 +219,7 @@ pub fn format_for_prompt(attachments: &[Attachment]) -> String {
         ));
     }
     output.push_str(
-        "需要查看内容时请用工具读取上面的路径；文本文件可用 read_file，图片/视频/音频等二进制文件无法通过 read_file 读取。",
+        "需要查看内容时请用工具读取上面的路径：文本文件用 read_file；PDF、Word、Excel、PowerPoint 文档用 document_info / read_document / search_document。图片、音频和视频无法通过文本工具读取。",
     );
     output
 }
@@ -308,6 +314,42 @@ mod tests {
         assert_eq!(attachment.kind, "image");
         assert_eq!(attachment.mime, "image/png");
         assert_eq!(attachment.name, "photo.PNG");
+    }
+
+    #[test]
+    fn guesses_office_mime_types() {
+        assert_eq!(guess_mime("old.doc"), "application/msword");
+        assert_eq!(
+            guess_mime("report.docx"),
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        );
+        assert_eq!(guess_mime("book.xls"), "application/vnd.ms-excel");
+        assert_eq!(
+            guess_mime("book.xlsx"),
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        );
+        assert_eq!(guess_mime("slides.ppt"), "application/vnd.ms-powerpoint");
+        assert_eq!(
+            guess_mime("slides.pptx"),
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        );
+    }
+
+    #[test]
+    fn points_document_attachments_to_document_tools() {
+        let attachments = vec![Attachment {
+            id: "1".to_string(),
+            name: "paper.pdf".to_string(),
+            path: "/tmp/paper.pdf".to_string(),
+            mime: "application/pdf".to_string(),
+            size: 1024,
+            kind: "file".to_string(),
+        }];
+        let prompt = format_for_prompt(&attachments);
+        assert!(prompt.contains("document_info"));
+        assert!(prompt.contains("read_document"));
+        assert!(prompt.contains("search_document"));
+        assert!(prompt.contains("图片、音频和视频无法通过文本工具读取"));
     }
 
     #[test]

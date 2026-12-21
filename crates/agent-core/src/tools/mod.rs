@@ -1,3 +1,4 @@
+pub mod docs;
 pub mod files;
 pub mod shell;
 pub mod skill_tool;
@@ -121,6 +122,9 @@ impl ToolRegistry {
             Arc::new(files::ReadFileTool),
             Arc::new(files::WriteFileTool),
             Arc::new(files::ListDirTool),
+            Arc::new(docs::DocumentInfoTool),
+            Arc::new(docs::ReadDocumentTool),
+            Arc::new(docs::SearchDocumentTool),
         ];
         if skills.iter().any(|skill| skill.enabled) {
             tools.push(Arc::new(skill_tool::LoadSkillTool::new(skills.to_vec())));
@@ -241,5 +245,20 @@ mod tests {
         let enabled = names(ToolRegistry::default_tools(&config, &[]));
         assert!(enabled.iter().any(|name| name == "web_search"));
         assert!(enabled.iter().any(|name| name == "web_fetch"));
+    }
+
+    #[test]
+    fn registers_document_tools_by_default() {
+        let config = Config::default();
+        let names = ToolRegistry::default_tools(&config, &[])
+            .iter()
+            .map(|tool| tool.spec().name)
+            .collect::<Vec<_>>();
+        for expected in ["document_info", "read_document", "search_document"] {
+            assert!(
+                names.iter().any(|name| name == expected),
+                "missing {expected}"
+            );
+        }
     }
 }
