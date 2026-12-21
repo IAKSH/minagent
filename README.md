@@ -86,7 +86,7 @@ pnpm tauri dev       # 开发运行（需要 GTK/WebKit 等系统依赖）
 | 平台 | 构建命令 | 产物 |
 | --- | --- | --- |
 | Linux x86_64 | `bash scripts/package-linux.sh [--debug]` | `dist-artifacts/minagent-<version>-linux-x86_64-<profile>.tar.gz` |
-| Windows x86_64 | Windows 上（Git Bash）`bash scripts/package-windows.sh [--debug]`；或 Linux 上交叉编译（见 Windows 一节） | `dist-artifacts/minagent-<version>-windows-x86_64-<profile>-setup.exe`、`dist-artifacts/minagent-<version>-windows-x86_64-<profile>-portable.zip` |
+| Windows x86_64 | `bash scripts/package-windows.sh [--debug]`（Windows Git Bash；Linux x86_64 交叉编译也使用同一脚本）；便携包加 `--portable` | `dist-artifacts/minagent-<version>-windows-x86_64-<profile>-setup.exe`、`dist-artifacts/minagent-<version>-windows-x86_64-<profile>-portable.zip`；`--portable` 只生成便携 zip |
 | Android debug APK（64 位） | `bash scripts/android-build.sh` | `dist-artifacts/minagent-<version>-android-universal-debug.apk` |
 
 脚本默认构建 release（Android 始终为 debug），CI 固定传 `--debug`。
@@ -158,27 +158,31 @@ bash scripts/package-windows.sh --debug
 # dist-artifacts/minagent-<version>-windows-x86_64-debug-portable.zip
 ```
 
+只需要免安装便携包、不生成 NSIS 安装器时：
+
+```bash
+bash scripts/package-windows.sh --portable
+# dist-artifacts/minagent-<version>-windows-x86_64-release-portable.zip
+```
+
+`--portable` 使用 `--no-bundle` 跳过 NSIS，因此不需要安装 NSIS；便携包仍是 `minagent.exe` + README，运行需要 WebView2 Runtime，配置和会话仍保存在系统的应用数据目录。
+
 脚本执行 `pnpm tauri build [--debug] --bundles nsis --no-sign --config .cache/build-version.json`，从 `target/<profile>/bundle/nsis/` 取 `MinAgent_<version>_x64-setup.exe`，并用 PowerShell `Compress-Archive` 生成便携 zip。`--no-sign` 跳过签名，Windows 可能显示 SmartScreen 提示。
 
 本项目只输出 64 位安装器（`bundle.windows.nsis.installerTarget = amd64-unicode`）。Tauri 自动下载的 NSIS 只带 x86 stub/plugin，不能生成该安装器；Windows 构建机需提供带 `amd64` stub/plugin 的兼容 NSIS 发行版，并把 `NSIS_PATH` 指向其 `makensis.exe` 所在目录（或把该 `makensis.exe` 放入 `PATH`）。CI 的 Windows job 通过固定版本的 `negrutiu/nsis-install` 安装 amd64 发行版，并同样设置 `NSIS_PATH`。
 
 #### 从 Linux 交叉编译（可选）
 
-当前工作区已具备 cargo-xwin 与 MSVC 缓存，直接使用仓库工具链：
+Linux 上使用同一个 Windows 打包脚本。它优先使用系统 Rust、`cargo-xwin` 与系统 NSIS；当前系统缺少 Windows target 或 `cargo-xwin` 时，会回退到仓库内已准备的 `tools/rustup`、`.cargo-home/bin/cargo-xwin` 和 `.cache/xwin` 缓存：
 
 ```bash
-export RUSTUP_HOME="$PWD/tools/rustup"
-export CARGO_HOME="$PWD/.cargo-home"
-export PATH="$PWD/.cargo-home/bin:$PWD/tools/cargo/bin:$PATH"
-export XWIN_CACHE_DIR="$PWD/.cache/xwin"
-
 pnpm install
-pnpm tauri build \
-  --runner cargo-xwin \
-  --target x86_64-pc-windows-msvc \
-  --bundles nsis \
-  --no-sign
+bash scripts/package-windows.sh --debug
+# 只构建便携包（跳过 NSIS）：
+bash scripts/package-windows.sh --portable --debug
 ```
+
+脚本会用 `--runner cargo-xwin --target x86_64-pc-windows-msvc` 调 Tauri，并把 NSIS 安装包与便携 zip 输出到 `dist-artifacts/`；版本号同样通过 `.cache/build-version.json` 注入。
 
 前置依赖：Rust target `x86_64-pc-windows-msvc`（`rustup target add x86_64-pc-windows-msvc`）、`cargo-xwin`（`cargo install --locked cargo-xwin`）、LLVM 的 `clang-cl`/`lld-link`/`llvm-lib`/`llvm-rc`/`llvm-mt` 与 `makensis`（NSIS）。`XWIN_CACHE_DIR` 为空时，`cargo-xwin` 会联网下载 MSVC CRT 与 Windows SDK 到该目录，后续复用缓存。`--no-sign` 跳过签名，Windows 可能显示 SmartScreen 提示；正式发布需配置代码签名。
 
@@ -190,23 +194,7 @@ sudo dnf install mingw32-nsis mingw64-nsis mingw-nsis-base
 
 缺少 x86 组件会报 `reading stub "/usr/share/nsis/Stubs/zlib-x86-unicode"`；缺少 amd64 组件则无法生成 64 位安装器。请使用系统包管理器安装 NSIS，不要自行把 NSIS 运行时解压到工作区。
 
-交叉编译产物：
-
-```
-target/x86_64-pc-windows-msvc/release/minagent.exe
-target/x86_64-pc-windows-msvc/release/bundle/nsis/MinAgent_<version>_x64-setup.exe
-```
-
-交叉编译默认使用 `tauri.conf.json` 的静态版本；如需注入版本，先执行 `node scripts/version.mjs --config-out .cache/build-version.json` 并在 `pnpm tauri build` 加 `--config .cache/build-version.json`。整理到 `dist-artifacts/`（NSIS 安装包 + 便携 zip）：
-
-```bash
-mkdir -p dist-artifacts/minagent-windows-x86_64
-cp target/x86_64-pc-windows-msvc/release/minagent.exe dist-artifacts/minagent-windows-x86_64/
-cp packaging/windows/README-windows.md dist-artifacts/minagent-windows-x86_64/README.md
-cp target/x86_64-pc-windows-msvc/release/bundle/nsis/MinAgent_<version>_x64-setup.exe \
-  dist-artifacts/minagent-<version>-windows-x86_64-release-setup.exe
-(cd dist-artifacts && zip -qr minagent-<version>-windows-x86_64-release-portable.zip minagent-windows-x86_64)
-```
+交叉编译中间产物位于 `target/x86_64-pc-windows-msvc/<profile>/`，最终安装包与便携 zip 位于 `dist-artifacts/`。
 
 便携版运行 `minagent.exe` 即可，需要 Windows 10/11 x64 与 WebView2 Runtime；Android PRoot 不支持 Windows，shell 工具使用 `cmd /C`。
 

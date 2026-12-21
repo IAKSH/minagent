@@ -140,12 +140,13 @@ bash scripts/package-linux.sh
 # debug：bash scripts/package-linux.sh --debug
 ```
 
-Windows 原生打包（Git Bash + MSVC；输出 NSIS 安装包与便携 zip）：
+Windows 打包（Windows 原生用 Git Bash + MSVC；Linux x86_64 交叉编译使用同一脚本；输出 NSIS 安装包与便携 zip）：
 
 ```bash
 bash scripts/package-windows.sh --debug
 # 产物：dist-artifacts/minagent-<version>-windows-x86_64-debug-setup.exe
 #       dist-artifacts/minagent-<version>-windows-x86_64-debug-portable.zip
+# 只生成便携 zip（跳过 NSIS）：bash scripts/package-windows.sh --portable --debug
 ```
 
 Android（本机工具链在 `./tools/`，详见 README）：
