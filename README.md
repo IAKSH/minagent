@@ -326,7 +326,8 @@ bash scripts/android-build.sh
     "max_tool_output_chars": 20000,
     "shell_timeout_secs": 120,
     "plugin_timeout_ms": 60000,
-    "notify_model_changes": false
+    "notify_model_changes": false,
+    "system_prompt": null
   },
   "ui": { "show_reasoning": true, "thinking_tags": true },
   "skills_disabled": [],
@@ -364,6 +365,7 @@ bash scripts/android-build.sh
 - 对话中的推理等级是会话级覆盖。模型的 `reasoning_effort` 是该模型的默认值；请求优先级为模型字段 → `extra_body` → 会话明确的推理等级。`extra_body` 会浅合并进请求体，但不能覆盖模型、消息、流、工具等请求形状字段。
 - `agent.notify_model_changes` 默认关闭。开启后，新建得到模型的会话以及切换模型/推理等级时会追加一条可见的 system 消息，在对话中以“系统消息”卡片显示，说明当前状态或变化前后的 Provider、模型与等级；它同时作为模型上下文消息发送，并参与上下文估算与压缩。
 - 模型通知按其发生位置作为 `system` 消息发送。只接受开头 `system` 消息的兼容服务会返回请求错误，应用不会擅自把它改写成用户消息或移动位置。
+- `agent.system_prompt` 为全局系统提示词覆盖项。为 `null` 或空白时使用内置默认提示词；非空时完整替换内置提示词，不再自动包含工作区、环境、时间、工具安全规则和技能目录。设置页的灰色占位内容是后端生成的默认提示词示例，实际默认内容随会话环境变化。
 - `web` 控制联网工具：`enabled` 默认关闭；`provider` 可选 `bing` 或 `searxng`（后者需填 `searxng_url`）；
   `max_results` 1–10、`timeout_secs` 5–120、`fetch_max_chars` 1000–200000。
 - 设置页的 `workspace` 是默认工作区，只影响之后新建的会话；已有会话保留创建时的工作区。新建会话后、发送首条消息前仍可在「会话设置」中单独覆盖；Android 额外可选 PRoot 运行环境。

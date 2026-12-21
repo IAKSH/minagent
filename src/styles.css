@@ -2752,6 +2752,18 @@ kbd {
   border-color: var(--accent);
 }
 
+.system-prompt-field textarea {
+  min-height: 220px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.system-prompt-field textarea::placeholder {
+  color: var(--faint);
+  opacity: 1;
+}
+
 .checkbox-line {
   display: flex;
   align-items: center;

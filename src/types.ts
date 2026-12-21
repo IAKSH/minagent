@@ -166,6 +166,7 @@ export interface AgentConfig {
   shell_timeout_secs: number;
   plugin_timeout_ms: number;
   notify_model_changes: boolean;
+  system_prompt: string | null;
 }
 
 export interface UiConfig {

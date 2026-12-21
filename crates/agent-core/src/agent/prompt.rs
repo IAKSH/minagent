@@ -9,6 +9,24 @@ pub fn build_system_prompt(
     environment: &SessionEnvironment,
     skills_catalog: &str,
 ) -> String {
+    if let Some(custom) = config
+        .agent
+        .system_prompt
+        .as_deref()
+        .map(str::trim)
+        .filter(|prompt| !prompt.is_empty())
+    {
+        return custom.to_string();
+    }
+    build_default_system_prompt(config, workspace, environment, skills_catalog)
+}
+
+pub fn build_default_system_prompt(
+    config: &Config,
+    workspace: &str,
+    environment: &SessionEnvironment,
+    skills_catalog: &str,
+) -> String {
     let platform = format!("{} / {}", std::env::consts::OS, std::env::consts::ARCH);
     let time = Local::now().format("%Y-%m-%d %H:%M %:z");
     let thinking = if config.ui.thinking_tags {
@@ -121,5 +139,23 @@ mod tests {
         assert!(prompt.contains("PRoot Linux 用户态（debian）"));
         assert!(prompt.contains("相同绝对路径"));
         assert!(prompt.contains("不是沙盒"));
+    }
+
+    #[test]
+    fn custom_system_prompt_replaces_default_but_blank_uses_default() {
+        let mut config = Config::default();
+        config.agent.system_prompt = Some("  自定义全局系统提示词  ".to_string());
+        let prompt =
+            build_system_prompt(&config, "/tmp", &SessionEnvironment::Native, "");
+        assert_eq!(prompt, "自定义全局系统提示词");
+        assert!(!prompt.contains("你是 MinAgent"));
+
+        config.agent.system_prompt = Some("   \n".to_string());
+        let prompt =
+            build_system_prompt(&config, "/tmp", &SessionEnvironment::Native, "");
+        assert!(prompt.contains("你是 MinAgent"));
+        let default =
+            build_default_system_prompt(&config, "/tmp", &SessionEnvironment::Native, "");
+        assert!(default.contains("你是 MinAgent"));
     }
 }
