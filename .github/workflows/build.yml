@@ -96,10 +96,18 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: "."
+      - name: Install 64-bit NSIS
+        id: nsis
+        uses: negrutiu/nsis-install@9c575d44c2938a43e38a305caeb403de90303c60 # v3
+        with:
+          version: v3.13.7507.353
+          arch: amd64
       - name: Install frontend dependencies
         shell: pwsh
         run: pnpm install --frozen-lockfile
       - name: Build Windows debug installer and portable zip
+        env:
+          NSIS_PATH: ${{ steps.nsis.outputs.instdir }}
         run: bash scripts/package-windows.sh --debug
       - uses: actions/upload-artifact@v4
         with:
@@ -157,7 +165,7 @@ jobs:
           mkdir -p "$ANDROID_USER_HOME"
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+          targets: aarch64-linux-android,x86_64-linux-android
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: "."
@@ -205,7 +213,7 @@ jobs:
 
           - 版本: $VERSION
           - 标签: $TAG
-          - 平台: Linux x86_64 / Windows x86_64 / Android universal (debug)
+          - 平台: Linux x86_64 / Windows x86_64（安装器 64 位）/ Android 64 位 universal（debug）
 
           Windows 安装包未签名，可能触发 SmartScreen 提示；Android 使用 debug 签名。
           EOF

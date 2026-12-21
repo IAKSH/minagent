@@ -40,6 +40,11 @@
     ],
     "android": {
       "minSdkVersion": 24
+    },
+    "windows": {
+      "nsis": {
+        "installerTarget": "amd64-unicode"
+      }
     }
   }
 }
