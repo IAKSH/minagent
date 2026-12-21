@@ -77,7 +77,7 @@ rootfs 来源固定在 Termux proot-distro v4.29.0 的 aarch64 资源；安装�
 
 ## 限制
 
-- 只支持 Android `aarch64`。x86/armv7 设备会显示不可用。
+- 只支持 Android `aarch64`。`x86_64` 设备以及旧 32 位设备会显示不可用。
 - 只接管 `run_command`；MCP stdio、原生插件和文件工具不会进入 PRoot。
 - 入口程序和 loader 依赖 `useLegacyPackaging` / `nativeLibraryDir`；如果手动跳过
   `scripts/prepare-proot-android.sh`，APK 会缺少运行时并显示不可用。

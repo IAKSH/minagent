@@ -160,7 +160,8 @@ CI=true pnpm tauri android init --config .cache/build-version.json
 export CI=true CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_DEV_STRIP=debuginfo
 bash scripts/patch-android.sh
 bash scripts/prepare-proot-android.sh
-CI=true pnpm tauri android build --debug --apk --config .cache/build-version.json
+CI=true pnpm tauri android build --debug --apk --config .cache/build-version.json \
+  --target aarch64 x86_64
 ```
 
 版本号与 CI/CD：
@@ -172,6 +173,7 @@ node scripts/version.mjs               # 输出 tag（去前导 v）或 <base>-<
 
 - 所有打包脚本共用 `scripts/version.mjs`，通过 Tauri `--config .cache/build-version.json` 注入版本（设置页/Windows 资源/Android versionName/安装包命名），产物名带版本号。非 tag 构建为 `<base>-<sha7>`；本地工作区有未提交修改（含未跟踪文件）时追加 `-dirty`。`MINAGENT_BUILD_VERSION` 可覆盖（必须 SemVer，按原值使用，不追加 `-dirty`）。
 - `.github/workflows/build.yml` 在 push 分支、PR、workflow_dispatch 构建 Linux/Windows/Android debug 产物并上传 artifacts；push tag 时校验 SemVer 并创建/更新 GitHub Release。Windows/Android 为未签名 debug 构建，无需 Secrets。
+- 所有发布/打包产物只支持 64 位：Android 仅构建 `--target aarch64 x86_64`（`arm64-v8a` + `x86_64`），Windows NSIS 使用 `bundle.windows.nsis.installerTarget = amd64-unicode`。不要把 `armv7`/`i686` 或 `x86-unicode` 加回构建配置；平台原生插件运行时对旧 32 位插件目录的兼容解析可保留。
 
 ## 已知环境/平台坑
 
@@ -184,6 +186,7 @@ node scripts/version.mjs               # 输出 tag（去前导 v）或 <base>-<
   用 `scripts/package-linux.sh` 生成 tar 包。
 - **Android debug APK 体积**：默认带 debug 符号会膨胀到数百 MB；用上面的
   `CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_DEV_STRIP=debuginfo` 可降到 ~140MB。
+- **Windows 64 位 NSIS**：`installerTarget` 是 `amd64-unicode`。Linux 交叉编译机的系统 NSIS 必须同时有默认 x86 stub/plugin 和 amd64 stub/plugin；缺 x86 时 `makensis` 启动就报 `reading stub "/usr/share/nsis/Stubs/zlib-x86-unicode"`，缺 amd64 时无法生成 64 位安装器。优先用系统包（Fedora：`mingw32-nsis`、`mingw64-nsis`、`mingw-nsis-base`），不要把 NSIS 发行版解压进工作区。Windows 原生构建需要带 amd64 stub/plugin 的兼容 NSIS 发行版并通过 `NSIS_PATH` 指定；Tauri 自动下载的 NSIS 只有 x86，不能用于本项目的 64 位安装器。CI 的 Windows job 已固定使用 `negrutiu/nsis-install` 安装 amd64 发行版；改版本时同步更新 action 的 commit pin 和本说明。
 - **无桌面环境验证**：可用 Xvfb + `WEBKIT_DISABLE_COMPOSITING_MODE=1` 做启动/UI 冒烟；
   设置 `HOME`/`XDG_CONFIG_HOME`/`XDG_DATA_HOME` 到可写目录。
 - **Android edge-to-edge**：Tauri 模板在 `MainActivity` 调 `enableEdgeToEdge()`，WebView 会盖到
@@ -453,6 +456,18 @@ node scripts/version.mjs               # 输出 tag（去前导 v）或 <base>-<
   `会话 + 路径` 缓存，解析失败降级为文本提示，不要弹出错误。
 - CSP 的 `img-src` / `media-src` 放行 `http:`、`https:`、`data:`、`blob:`；新增来源时同步改
   `tauri.conf.json` 的 `csp` 与 `devCsp`。
+
+### PDF 阅读器
+
+- 入口是 `src/views/ReaderView.tsx`，默认视图 `reader`。阅读模式下 `App.tsx` 不渲染常驻侧栏，并让阅读器保持挂载（切到技能/设置等页面只隐藏），所以打开的 PDF 与缩放状态不会因切页丢失。阅读器左上角的会话抽屉内还有「对话 / 技能 / 插件 / MCP / 设置」入口；其它页面的侧栏新增「阅读」返回项。
+- 页面组件是 `src/components/PdfPage.tsx`，PDF.js legacy worker 与基准比例集中在 `src/lib/pdfjs.ts`。必须保留 legacy build：Android WebView（Chromium < 140）缺少 `Uint8Array#toHex`，modern build 会在解析文档指纹时报 `a.toHex is not a function`。`pdf.worker.min.mjs?url` 交给 PDF.js 自建 worker；`tauri.conf.json` 的 CSP 必须保留 `worker-src 'self' blob:` 与 `font-src 'self' data: blob:`，否则 PDF.js 的 worker 或内嵌字体会被 WebView 拦截。PDF 数据由文件选择/拖入后直接传给 PDF.js，不经过 Rust，也不上传。
+- 连续阅读：`ReaderView` 在 `.pdf-stage` 内放置 `.pdf-pages`，所有 `PdfPage` 按页纵向排列，整块 stage 继续用 `translate + scale` 做拖动/缩放（不是滚动容器）。`pageBoxesRef` 记录每页在 stage 内的基础坐标，用于当前页判定、近邻窗口和翻页定位；`contentSizeRef` 由 stage 的 `offsetWidth/offsetHeight` 得出，`constrain` 用它限制平移范围。缩放/翻页时保持指针或视口中心下的内容点不动。修改页面间距或外层结构后必须重新量取这些偏移，不能沿用固定高度。
+- 清晰渲染：canvas 的 CSS 尺寸固定为页面基础尺寸（`PDF_BASE_SCALE`），由 stage 的 `scale(zoom)` 负责视觉缩放；`PdfPage` 按防抖后的 `renderZoom` × `devicePixelRatio` 重新渲染画布像素（上限 16M 像素 / 8192px 边长），渲染完成后才替换可见画布，因此高倍缩放仍然清晰且不会白屏闪烁。不要改成随 zoom 改变 canvas CSS 尺寸或只渲染一次后纯 CSS 放大。`TextLayer` 也按基础几何构建，随 stage 一起缩放。
+- 惰性渲染：`visibleRange` 根据 `pageBoxesRef` 和当前平移/缩放计算视口上下 700px 内的页；只有这些页构建文字层并渲染 canvas，离开窗口即取消任务并释放画布/文字层。`renderZoom` 在缩放停止约 90ms 后更新，避免滚轮/双指缩放时反复渲染所有页面。单页渲染错误显示在页面内并可点击重试。
+- PDF.js 的 `TextLayer` 会在 WebView 强制最小字号时把 `--min-font-size` 设置为实测最小值。`styles.css` 必须同时保留 `--min-font-size-inv: calc(1 / var(--min-font-size))` 和 span 上的 `scale(var(--min-font-size-inv))`；缺少它们时，Android WebView 的透明文字层会被放大数倍，导致 native 选区巨大且多行互相重叠。
+- 右键菜单：「快速截图」进入截图模式，框选区域与各页相交面积最大的那页 canvas 裁出 PNG；「引用」优先取文字层选区，没有选区时取光标所在的一行（限制横向间距，避免双栏论文把对侧栏拼进来），来源页码取右键所在页。两者最终都通过 `Composer` 的 `injection`（文本 / `File[]`）只填充输入框和待发送附件，不触发发送。
+- AI 对话框是 `ChatView` 的 `embedded` 变体：桌面端右侧悬浮，可切换整页；900px 以下自动占满内容区。右侧触发按钮在整页/窄屏打开时隐藏。Android 返回键由 `ReaderView` 依次关闭会话抽屉、右键菜单、截图模式和 AI 对话框。`ChatView` 用 `memo` 包住，避免阅读器缩放时重渲染整个对话。
+- 拖动空白处（或空格/Alt + 拖动）平移，Ctrl + 滚轮与触控双指缩放；触控单指拖动平移、长按打开同一菜单（引用光标所在行）。翻页时保持当前适配模式。修改阅读器交互时同步检查 `src/styles.css` 末尾的阅读器响应式规则。
 
 ## 测试与验收
 

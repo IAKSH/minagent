@@ -10,6 +10,7 @@
 - **多会话并行**：不同会话可以同时运行，各自独立流式输出、实时工具输出与停止；同一会话同一时刻只允许一个运行回合，运行期间可切换查看其他会话或新建会话并选择工作区。插件、MCP 与 PRoot 环境管理等全局操作仍要求所有会话空闲。
 - **工具**：`run_command`（Linux/Android `sh -c`，Windows `cmd /C`；Android PRoot 会话在 Linux 用户态 `/bin/sh` 中执行）、`read_file`、`write_file`、`list_dir`、`load_skill`、`document_info`、`read_document`、`search_document`、`web_search`、`web_fetch`。
 - **会话工作区**：所有平台新建会话时可指定工作区（桌面端支持目录选择器，路径不存在会创建）；默认沿用设置页的默认工作区。发送首条消息后工作区固定，旧会话保留自己的路径。
+- **PDF 论文阅读**：默认主页面为本机 PDF 阅读器，全部页面上下连续排列，支持拖动平移、Ctrl + 滚轮/双指缩放、翻页及「适应宽度 / 整页」；缩放后按当前倍率与屏幕像素比重渲染可见页面，保持清晰。右侧按钮唤出 AI 对话（桌面端可悬浮或展开为整页，窄屏自动整页），左上角切换会话。在 PDF 上右键可「快速截图」框选区域，或「引用」选中文字/光标所在行；结果只填入对话输入框，不会自动发送。
 - **Android Linux 环境（可选 PRoot）**：仅 Android arm64。在设置页安装 Debian 13 或 Alpine 3.22 rootfs 后，可为某个会话选择 PRoot 环境；`run_command` 进入 Linux 用户态，工作区以相同绝对路径挂载，文件/附件/媒体仍走宿主路径。PRoot 只提供兼容层，不是沙盒；第一版 MCP、插件和文件工具不进入 PRoot。需联网下载 rootfs，详见 [docs/android-proot.md](docs/android-proot.md)。
 - **联网搜索（可选，默认关闭）**：`web_search` 通过必应中国网页检索（免 Key）或自建 SearXNG（JSON API）返回标题/URL/摘要；`web_fetch` 抓取公开网页并提取正文。在设置页「联网搜索」中启用并测试；不执行 JavaScript、不支持 PDF 等二进制内容，会拒绝本机/内网地址。
 - **上下文管理**：token 估算与精确 usage 双轨统计、阈值自动压缩、手动压缩、压缩记录。
@@ -86,7 +87,7 @@ pnpm tauri dev       # 开发运行（需要 GTK/WebKit 等系统依赖）
 | --- | --- | --- |
 | Linux x86_64 | `bash scripts/package-linux.sh [--debug]` | `dist-artifacts/minagent-<version>-linux-x86_64-<profile>.tar.gz` |
 | Windows x86_64 | Windows 上（Git Bash）`bash scripts/package-windows.sh [--debug]`；或 Linux 上交叉编译（见 Windows 一节） | `dist-artifacts/minagent-<version>-windows-x86_64-<profile>-setup.exe`、`dist-artifacts/minagent-<version>-windows-x86_64-<profile>-portable.zip` |
-| Android debug APK | `bash scripts/android-build.sh` | `dist-artifacts/minagent-<version>-android-universal-debug.apk` |
+| Android debug APK（64 位） | `bash scripts/android-build.sh` | `dist-artifacts/minagent-<version>-android-universal-debug.apk` |
 
 脚本默认构建 release（Android 始终为 debug），CI 固定传 `--debug`。
 
@@ -99,7 +100,7 @@ pnpm tauri dev       # 开发运行（需要 GTK/WebKit 等系统依赖）
 - 产物均为未签名 debug 构建：Windows 使用 `--no-sign`，Android 使用 debug 签名；不需要配置 Secrets。
 - 工作流缓存 pnpm store、Cargo、Gradle 与 PRoot 下载缓存；不缓存 `target`、`dist-artifacts` 和生成的 Android 工程。
 
-> 当前工作区已准备一套便携工具链（均被 `.gitignore` 忽略）：Linux 的 GTK/WebKit 开发头与库在 `tools/sysroot`；Android SDK/NDK/JDK 与 Rust 工具链在 `tools/`；Windows 交叉编译的 `cargo-xwin` 在 `.cargo-home/bin`，MSVC CRT/SDK 缓存在 `.cache/xwin`，NSIS 工具在 `.cache/win-tools`。换机器时按下面各节的前置依赖安装。
+> 当前工作区已准备一套便携工具链（均被 `.gitignore` 忽略）：Linux 的 GTK/WebKit 开发头与库在 `tools/sysroot`；Android SDK/NDK/JDK 与 Rust 工具链在 `tools/`；Windows 交叉编译的 `cargo-xwin` 在 `.cargo-home/bin`，MSVC CRT/SDK 缓存在 `.cache/xwin`。NSIS 由系统包提供，不在仓库 `.cache` 中保留。换机器时按下面各节的前置依赖安装。
 
 ### Linux（Fedora）
 
@@ -159,6 +160,8 @@ bash scripts/package-windows.sh --debug
 
 脚本执行 `pnpm tauri build [--debug] --bundles nsis --no-sign --config .cache/build-version.json`，从 `target/<profile>/bundle/nsis/` 取 `MinAgent_<version>_x64-setup.exe`，并用 PowerShell `Compress-Archive` 生成便携 zip。`--no-sign` 跳过签名，Windows 可能显示 SmartScreen 提示。
 
+本项目只输出 64 位安装器（`bundle.windows.nsis.installerTarget = amd64-unicode`）。Tauri 自动下载的 NSIS 只带 x86 stub/plugin，不能生成该安装器；Windows 构建机需提供带 `amd64` stub/plugin 的兼容 NSIS 发行版，并把 `NSIS_PATH` 指向其 `makensis.exe` 所在目录（或把该 `makensis.exe` 放入 `PATH`）。CI 的 Windows job 通过固定版本的 `negrutiu/nsis-install` 安装 amd64 发行版，并同样设置 `NSIS_PATH`。
+
 #### 从 Linux 交叉编译（可选）
 
 当前工作区已具备 cargo-xwin 与 MSVC 缓存，直接使用仓库工具链：
@@ -178,6 +181,14 @@ pnpm tauri build \
 ```
 
 前置依赖：Rust target `x86_64-pc-windows-msvc`（`rustup target add x86_64-pc-windows-msvc`）、`cargo-xwin`（`cargo install --locked cargo-xwin`）、LLVM 的 `clang-cl`/`lld-link`/`llvm-lib`/`llvm-rc`/`llvm-mt` 与 `makensis`（NSIS）。`XWIN_CACHE_DIR` 为空时，`cargo-xwin` 会联网下载 MSVC CRT 与 Windows SDK 到该目录，后续复用缓存。`--no-sign` 跳过签名，Windows 可能显示 SmartScreen 提示；正式发布需配置代码签名。
+
+Windows 安装器目标为 64 位 `amd64-unicode`。构建机的系统 NSIS 必须同时具备默认 x86 stub/plugin（`makensis` 启动时先加载默认 stub）和 amd64 stub/plugin。Fedora 上安装：
+
+```bash
+sudo dnf install mingw32-nsis mingw64-nsis mingw-nsis-base
+```
+
+缺少 x86 组件会报 `reading stub "/usr/share/nsis/Stubs/zlib-x86-unicode"`；缺少 amd64 组件则无法生成 64 位安装器。请使用系统包管理器安装 NSIS，不要自行把 NSIS 运行时解压到工作区。
 
 交叉编译产物：
 
@@ -205,20 +216,20 @@ cp target/x86_64-pc-windows-msvc/release/bundle/nsis/MinAgent_<version>_x64-setu
 
 `scripts/prepare-proot-android.sh` 还需要 `curl`、`sha256sum`、`ar`、`xz`；如果主机没有 `patchelf`，在 Linux x86_64 上会自动下载固定版本。PRoot 运行时只支持 Android arm64。
 
-当前工作区已备好 `tools/jdk`、`tools/android-sdk`（platform 37、build-tools 37.0.0、NDK `29.0.13846066`）、`tools/cargo`/`tools/rustup`（含四个 Android target）和生成的 `src-tauri/gen/android`，直接执行：
+当前工作区已备好 `tools/jdk`、`tools/android-sdk`（platform 37、build-tools 37.0.0、NDK `29.0.13846066`）、`tools/cargo`/`tools/rustup`（含 64 位 Android targets `aarch64-linux-android` / `x86_64-linux-android`）和生成的 `src-tauri/gen/android`，直接执行：
 
 ```bash
 bash scripts/android-build.sh
 # 产物：dist-artifacts/minagent-<version>-android-universal-debug.apk
 ```
 
-脚本会：source `scripts/android-env.sh` 导出本地 `JAVA_HOME`、`ANDROID_HOME`、`NDK_HOME`、`RUSTUP_HOME`、`CARGO_HOME`、`GRADLE_USER_HOME`；用 `scripts/version.mjs` 解析版本并写出 `.cache/build-version.json`；缺少 `src-tauri/gen/android` 时执行 `CI=true pnpm tauri android init --config .cache/build-version.json`；运行 `scripts/patch-android.sh` 写入 `MainActivity.kt`、`RunForegroundService.kt`、AndroidManifest 权限与 `useLegacyPackaging = true`；运行 `scripts/prepare-proot-android.sh` 准备 arm64 的 PRoot/loader/libtalloc/libandroid-shmem；最后执行 `CI=true pnpm tauri android build --debug --apk --config .cache/build-version.json` 并把 APK 复制为带版本号的文件名。版本会写入生成的 `tauri.properties`（`versionName` 为注入版本，`versionCode` 由 Tauri 按 `major.minor.patch` 推导）。原始 APK 位于 `src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk`。
+脚本会：source `scripts/android-env.sh` 导出本地 `JAVA_HOME`、`ANDROID_HOME`、`NDK_HOME`、`RUSTUP_HOME`、`CARGO_HOME`、`GRADLE_USER_HOME`；用 `scripts/version.mjs` 解析版本并写出 `.cache/build-version.json`；缺少 `src-tauri/gen/android` 时执行 `CI=true pnpm tauri android init --config .cache/build-version.json`；运行 `scripts/patch-android.sh` 写入 `MainActivity.kt`、`RunForegroundService.kt`、AndroidManifest 权限与 `useLegacyPackaging = true`；运行 `scripts/prepare-proot-android.sh` 准备 arm64 的 PRoot/loader/libtalloc/libandroid-shmem；最后执行 `CI=true pnpm tauri android build --debug --apk --config .cache/build-version.json --target aarch64 x86_64`，只打入 `arm64-v8a` 与 `x86_64`，并把 APK 复制为带版本号的文件名。版本会写入生成的 `tauri.properties`（`versionName` 为注入版本，`versionCode` 由 Tauri 按 `major.minor.patch` 推导）。原始 APK 位于 `src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk`。
 
 使用自己的 SDK/JDK 时，先导出变量再运行脚本（脚本优先使用外部 `ANDROID_HOME`/`JAVA_HOME`，未设置 `NDK_HOME` 时自动取 `$ANDROID_HOME/ndk/` 下的版本）：
 
 ```bash
-# Android targets
-rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android
+# 仅 64 位 Android targets
+rustup target add aarch64-linux-android x86_64-linux-android
 
 export ANDROID_HOME="$HOME/Android/Sdk"
 export NDK_HOME="$ANDROID_HOME/ndk/29.0.13846066"
@@ -256,8 +267,7 @@ chmod +x tools/downloads/rustup-init
 RUSTUP_HOME=$PWD/tools/rustup CARGO_HOME=$PWD/tools/cargo \
   RUSTUP_INIT_SKIP_PATH_CHECK=yes tools/downloads/rustup-init -y --no-modify-path --profile minimal
 tools/cargo/bin/rustup default stable
-tools/cargo/bin/rustup target add aarch64-linux-android armv7-linux-androideabi \
-  x86_64-linux-android i686-linux-android
+tools/cargo/bin/rustup target add aarch64-linux-android x86_64-linux-android
 
 curl -fL -o tools/downloads/cmdline-tools.zip \
   https://dl.google.com/android/repository/commandlinetools-linux-17093898_latest.zip
@@ -622,9 +632,9 @@ MINAGENT_TEST_API_KEY=... MINAGENT_TEST_MODEL=qwen4-35b-a3b-balanced \
 cargo run -p minagent-core --example live_smoke
 ```
 
-Android debug APK 已在本地工具链验证（arm64-v8a / armeabi-v7a / x86 / x86_64，含 MCP 客户端；arm64-v8a 额外包含 PRoot 的 `libproot.so`、loader、libtalloc 与 libandroid-shmem），当前产物名为 `dist-artifacts/minagent-<version>-android-universal-debug.apk`。PRoot 相关 Rust 测试覆盖了启动器参数、rootfs 解压/路径限制、真实 Alpine 下载安装；仍需要在 Android 真机上做运行时验收。
+Android 64 位 debug APK 已在本地工具链验证（仅 `arm64-v8a` / `x86_64`，含 MCP 客户端；`arm64-v8a` 额外包含 PRoot 的 `libproot.so`、loader、libtalloc 与 libandroid-shmem），当前产物名为 `dist-artifacts/minagent-<version>-android-universal-debug.apk`。PRoot 相关 Rust 测试覆盖了启动器参数、rootfs 解压/路径限制、真实 Alpine 下载安装；仍需要在 Android 真机上做运行时验收。
 
-本仓库在无 GUI 的容器中完成：core/插件/MCP 单元与端到端测试、真实 dlopen 示例插件、前端类型检查与构建、Tauri 层 `cargo check`，产出 Android debug APK（四种 ABI）与 Linux x86_64 测试包；Linux 二进制已在 Xvfb + 软件渲染下实际启动并截图（见上）。真实桌面/GPU 环境仍建议你本机验收。
+本仓库在无 GUI 的容器中完成：core/插件/MCP 单元与端到端测试、真实 dlopen 示例插件、前端类型检查与构建、Tauri 层 `cargo check`，产出 Android 64 位 debug APK（两种 ABI）与 Linux x86_64 测试包；Linux 二进制已在 Xvfb + 软件渲染下实际启动并截图（见上）。真实桌面/GPU 环境仍建议你本机验收。
 
 ## 已知限制 / 后续
 
