@@ -507,6 +507,26 @@ pub fn get_config(state: State<'_, AppState>) -> Config {
 }
 
 #[tauri::command]
+pub fn default_system_prompt(state: State<'_, AppState>) -> ApiResult<String> {
+    let config = config_of(&state);
+    let skills = build_skills(&state.paths, &config, &state.plugins)?;
+    let catalog = skills
+        .skills()
+        .iter()
+        .filter(|skill| skill.enabled)
+        .map(|skill| format!("- {}: {}", skill.name, skill.description))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let workspace = workspace_for(&config, &state.paths);
+    Ok(minagent_core::agent::prompt::build_default_system_prompt(
+        &config,
+        &workspace,
+        &SessionEnvironment::Native,
+        &catalog,
+    ))
+}
+
+#[tauri::command]
 pub fn save_config(state: State<'_, AppState>, mut config: Config) -> ApiResult<Config> {
     config.normalize();
     config.validate_web().map_err(ApiError::from)?;

@@ -103,6 +103,8 @@ pub struct AgentConfig {
     pub shell_timeout_secs: u64,
     pub plugin_timeout_ms: u64,
     pub notify_model_changes: bool,
+    /// Global override for the built-in system prompt. Empty means default.
+    pub system_prompt: Option<String>,
 }
 
 impl Default for AgentConfig {
@@ -113,6 +115,7 @@ impl Default for AgentConfig {
             shell_timeout_secs: default_shell_timeout_secs(),
             plugin_timeout_ms: default_plugin_timeout_ms(),
             notify_model_changes: false,
+            system_prompt: None,
         }
     }
 }
@@ -506,6 +509,14 @@ impl Config {
         self.agent.max_tool_output_chars = self.agent.max_tool_output_chars.clamp(1000, 500_000);
         self.agent.shell_timeout_secs = self.agent.shell_timeout_secs.clamp(1, 3600);
         self.agent.plugin_timeout_ms = self.agent.plugin_timeout_ms.clamp(1000, 600_000);
+        self.agent.system_prompt = self
+            .agent
+            .system_prompt
+            .take()
+            .and_then(|prompt| {
+                let prompt = prompt.trim();
+                (!prompt.is_empty()).then(|| prompt.to_string())
+            });
         self.web.normalize();
         if let Some(workspace) = &self.workspace {
             if workspace.trim().is_empty() {

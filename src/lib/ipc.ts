@@ -22,6 +22,7 @@ import type {
 
 export const api = {
   getConfig: () => invoke<Config>("get_config"),
+  defaultSystemPrompt: () => invoke<string>("default_system_prompt"),
   saveConfig: (config: Config) => invoke<Config>("save_config", { config }),
   testWebSearch: (config: WebConfig, query: string) =>
     invoke<string>("test_web_search", { config, query }),

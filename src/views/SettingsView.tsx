@@ -81,6 +81,7 @@ export default function SettingsView({
   const [extraBodies, setExtraBodies] = useState<Record<string, string>>({});
   const [providerModels, setProviderModels] = useState<Record<string, string[]>>({});
   const [fetchingProvider, setFetchingProvider] = useState<string | null>(null);
+  const [defaultPrompt, setDefaultPrompt] = useState("");
   const [saving, setSaving] = useState(false);
   const [webTestQuery, setWebTestQuery] = useState("");
   const [webTestResult, setWebTestResult] = useState("");
@@ -94,6 +95,19 @@ export default function SettingsView({
     if (!agent.config) return;
     setDraft(clone(agent.config));
     setExtraBodies(collectExtraBodies(agent.config));
+  }, [agent.config]);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .defaultSystemPrompt()
+      .then((prompt) => {
+        if (!cancelled) setDefaultPrompt(prompt);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
   }, [agent.config]);
 
   const patch = (apply: (next: Config) => void) => {
@@ -752,6 +766,29 @@ export default function SettingsView({
               />
               <span>解析 &lt;thinking&gt; 标签</span>
             </label>
+          </section>
+
+          <section className="settings-section">
+            <h3>系统提示词（全局）</h3>
+            <p className="hint">
+              留空时使用内置默认提示词，并在下方以灰色显示当前默认内容。实际默认值会随工具、工作区、运行环境和技能目录变化。
+            </p>
+            <label className="form-field system-prompt-field">
+              <span>自定义系统提示词</span>
+              <textarea
+                rows={12}
+                value={draft.agent.system_prompt ?? ""}
+                placeholder={defaultPrompt || "留空时使用内置默认系统提示词"}
+                onChange={(event) =>
+                  patch((next) => {
+                    next.agent.system_prompt = event.target.value || null;
+                  })
+                }
+              />
+            </label>
+            <p className="hint">
+              填写后会完整替换内置系统提示词，不再自动追加工作区、运行环境、时间、工具规则和技能目录等内容。
+            </p>
           </section>
 
           <section className="settings-section">

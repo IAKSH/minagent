@@ -66,6 +66,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_config,
+            commands::default_system_prompt,
             commands::save_config,
             commands::list_provider_models,
             commands::test_web_search,

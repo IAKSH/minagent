@@ -238,6 +238,10 @@ node scripts/version.mjs               # 输出 tag（去前导 v）或 <base>-<
 - 请求优先级：模型字段 → 模型 `extra_body` → 会话显式推理等级。“不指定”不写该字段，允许
   extra_body 提供厂商默认。`extra_body` 不能覆盖 model/messages/stream/tools/tool_choice/
   stream_options。
+- `agent.system_prompt` 是全局系统提示词覆盖项，默认 `None`/空。留空时
+  `agent::prompt::build_system_prompt` 生成原有默认提示词；非空时完整替换，不能再偷偷追加环境、
+  工作区或安全规则。设置页用后端 `default_system_prompt` 命令生成的默认内容作灰色 placeholder，
+  它只是当前配置/默认工作区/native 环境下的示例，实际默认提示词随会话工具启停、环境、技能变化。
 
 ### Agent / 上下文
 
