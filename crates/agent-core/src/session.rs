@@ -27,6 +27,56 @@ impl Role {
     }
 }
 
+/// 阅读器中当前打开的 PDF。打开时不立刻写入会话，而是在用户下一次
+/// 发送消息时作为系统消息放在用户消息之前，告知模型当前打开的文档。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ReaderDocument {
+    pub name: String,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub pages: Option<u32>,
+}
+
+impl ReaderDocument {
+    pub fn notice(&self) -> String {
+        let name = self
+            .name
+            .replace(['\r', '\n'], " ")
+            .trim()
+            .chars()
+            .take(200)
+            .collect::<String>();
+        let name = if name.is_empty() {
+            "未命名 PDF".to_string()
+        } else {
+            name
+        };
+        let mut notice = format!("用户当前在阅读器中打开了 PDF《{name}》");
+        if let Some(pages) = self.pages.filter(|pages| *pages > 0) {
+            notice.push_str(&format!("，共 {pages} 页"));
+        }
+        let path = self
+            .path
+            .as_deref()
+            .map(str::trim)
+            .filter(|path| !path.is_empty());
+        if let Some(path) = path {
+            notice.push_str(&format!("，本机路径：{path}"));
+            if std::path::Path::new(path).is_file() {
+                notice.push_str(
+                    "。需要查看或检索论文内容时，请直接使用 document_info / read_document / search_document 工具读取该文件。",
+                );
+            } else {
+                notice.push_str("。该路径当前不可访问，无法直接读取文件内容。");
+            }
+        } else {
+            notice.push_str("。当前没有可访问的本机文件路径，无法直接读取文件内容。");
+        }
+        notice
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ToolCall {
     pub id: String,
@@ -600,5 +650,34 @@ mod tests {
             id: "alpine".to_string(),
         });
         assert_eq!(session.environment.proot_id(), Some("alpine"));
+    }
+
+    #[test]
+    fn reader_document_notice_mentions_name_pages_and_path() {
+        let path = std::env::temp_dir().join(format!("minagent-reader-{}.pdf", Uuid::new_v4()));
+        std::fs::write(&path, b"%PDF-1.4").unwrap();
+        let document = ReaderDocument {
+            name: "202408 DLCH.pdf".to_string(),
+            path: Some(path.to_string_lossy().to_string()),
+            pages: Some(16),
+        };
+        let notice = document.notice();
+        assert!(notice.contains("202408 DLCH.pdf"));
+        assert!(notice.contains("16"));
+        assert!(notice.contains(&path.to_string_lossy().to_string()));
+        assert!(notice.contains("document_info"));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn reader_document_notice_handles_missing_path() {
+        let document = ReaderDocument {
+            name: "scan.pdf".to_string(),
+            path: None,
+            pages: Some(3),
+        };
+        let notice = document.notice();
+        assert!(notice.contains("scan.pdf"));
+        assert!(notice.contains("无法直接读取"));
     }
 }

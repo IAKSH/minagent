@@ -1,6 +1,7 @@
 import { memo, useEffect, useRef, useState } from "react";
 import type { PDFDocumentProxy, RenderTask, TextLayer } from "pdfjs-dist";
 
+import type { SearchMatch } from "../lib/pdfSearch";
 import { PDF_BASE_SCALE, pdfjs } from "../lib/pdfjs";
 
 interface Props {
@@ -12,17 +13,40 @@ interface Props {
   near: boolean;
   /** Debounced zoom used for the canvas pixel density. */
   renderZoom: number;
+  /** Search hits belonging to this page. */
+  searchMatches?: SearchMatch[];
+  /** Global id of the currently focused search hit. */
+  activeSearchId?: number | null;
 }
 
 const MAX_CANVAS_PIXELS = 16_000_000;
 const MAX_CANVAS_DIMENSION = 8192;
+
+interface SearchHighlightRect {
+  key: string;
+  active: boolean;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
 
 /**
  * One page in the continuous document. Its DOM box stays at the base size and
  * the parent scales the whole stage for zoom; the canvas is re-rendered at
  * zoom * devicePixelRatio so it stays sharp instead of being upscaled.
  */
-function PdfPage({ pdf, pageNumber, width, height, near, renderZoom }: Props) {
+function PdfPage({
+  pdf,
+  pageNumber,
+  width,
+  height,
+  near,
+  renderZoom,
+  searchMatches,
+  activeSearchId = null,
+}: Props) {
+  const pageRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const textLayerRef = useRef<HTMLDivElement>(null);
   const renderTaskRef = useRef<RenderTask | null>(null);
@@ -30,6 +54,8 @@ function PdfPage({ pdf, pageNumber, width, height, near, renderZoom }: Props) {
   const [rendered, setRendered] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const [textLayerVersion, setTextLayerVersion] = useState(0);
+  const [searchRects, setSearchRects] = useState<SearchHighlightRect[]>([]);
 
   // Text layer: build once per visible window at the base geometry. It scales
   // together with the stage and never needs rebuilding while zooming.
@@ -68,6 +94,7 @@ function PdfPage({ pdf, pageNumber, width, height, near, renderZoom }: Props) {
         });
         textLayerTaskRef.current = textLayer;
         await textLayer.render();
+        if (!cancelled) setTextLayerVersion((value) => value + 1);
       } catch (reason) {
         if (cancelled) return;
         if (
@@ -166,8 +193,67 @@ function PdfPage({ pdf, pageNumber, width, height, near, renderZoom }: Props) {
     };
   }, [attempt, near, pageNumber, pdf, renderZoom]);
 
+  // Search highlights are measured from the calibrated text-layer spans so
+  // they line up with the rendered PDF text at any zoom. Intersecting with
+  // the span's clipped 1em box keeps multi-line highlights from overlapping.
+  useEffect(() => {
+    const container = textLayerRef.current;
+    const pageElement = pageRef.current;
+    if (!container || !pageElement) return;
+    if (!near || !searchMatches || searchMatches.length === 0) {
+      setSearchRects((previous) => (previous.length === 0 ? previous : []));
+      return;
+    }
+    const spans = Array.from(
+      container.querySelectorAll<HTMLElement>("span:not(.markedContent)"),
+    );
+    if (spans.length === 0) {
+      setSearchRects((previous) => (previous.length === 0 ? previous : []));
+      return;
+    }
+    const pageRect = pageElement.getBoundingClientRect();
+    if (pageRect.width === 0 || pageRect.height === 0) return;
+    const scaleX = pageRect.width / Math.max(1, pageElement.offsetWidth);
+    const scaleY = pageRect.height / Math.max(1, pageElement.offsetHeight);
+    const rects: SearchHighlightRect[] = [];
+    let key = 0;
+    for (const match of searchMatches) {
+      const active = match.id === activeSearchId;
+      for (const segment of match.segments) {
+        const span = spans[segment.itemIndex];
+        const textNode = span?.firstChild;
+        if (!span || !(textNode instanceof Text)) continue;
+        const start = Math.max(0, Math.min(segment.start, textNode.data.length));
+        const end = Math.max(start, Math.min(segment.end, textNode.data.length));
+        if (end <= start) continue;
+        const range = document.createRange();
+        range.setStart(textNode, start);
+        range.setEnd(textNode, end);
+        const spanRect = span.getBoundingClientRect();
+        for (const rect of Array.from(range.getClientRects())) {
+          const left = Math.max(rect.left, spanRect.left);
+          const top = Math.max(rect.top, spanRect.top);
+          const right = Math.min(rect.right, spanRect.right);
+          const bottom = Math.min(rect.bottom, spanRect.bottom);
+          if (right - left < 0.1 || bottom - top < 0.1) continue;
+          rects.push({
+            key: `${match.id}-${key}`,
+            active,
+            left: (left - pageRect.left) / scaleX,
+            top: (top - pageRect.top) / scaleY,
+            width: (right - left) / scaleX,
+            height: (bottom - top) / scaleY,
+          });
+          key += 1;
+        }
+      }
+    }
+    setSearchRects(rects);
+  }, [activeSearchId, near, searchMatches, textLayerVersion]);
+
   return (
     <div
+      ref={pageRef}
       className="pdf-page"
       data-page-number={pageNumber}
       style={{ width, height }}
@@ -179,6 +265,20 @@ function PdfPage({ pdf, pageNumber, width, height, near, renderZoom }: Props) {
         style={{ width, height }}
         aria-hidden="true"
       />
+      <div className="pdf-search-layer" aria-hidden="true">
+        {searchRects.map((rect) => (
+          <span
+            key={rect.key}
+            className={`pdf-search-hit${rect.active ? " active" : ""}`}
+            style={{
+              left: rect.left,
+              top: rect.top,
+              width: rect.width,
+              height: rect.height,
+            }}
+          />
+        ))}
+      </div>
       <div ref={textLayerRef} className="pdf-text-layer" />
       {!rendered && !error ? (
         <div className="pdf-page-placeholder">第 {pageNumber} 页</div>

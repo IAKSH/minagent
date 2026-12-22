@@ -31,6 +31,7 @@ export type IconName =
   | "chevron-right"
   | "zoom-in"
   | "zoom-out"
+  | "search"
   | "fit"
   | "fit-width"
   | "crop"
@@ -160,6 +161,12 @@ const paths: Record<IconName, ReactNode> = {
     <>
       <circle cx="10.5" cy="10.5" r="6.5" />
       <path d="m15.5 15.5 4.5 4.5M7.8 10.5h5.4" />
+    </>
+  ),
+  search: (
+    <>
+      <circle cx="10.5" cy="10.5" r="6.5" />
+      <path d="m15.5 15.5 4.5 4.5" />
     </>
   ),
   fit: (

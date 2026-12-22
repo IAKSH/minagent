@@ -16,7 +16,7 @@ use minagent_core::config::{validate_mcp_server, Config, McpServerConfig, WebCon
 use minagent_core::llm::openai::OpenAiClient;
 use minagent_core::model::{model_change_notice, ModelSelection, ReasoningEffort};
 use minagent_core::runtime::SessionRuntime;
-use minagent_core::session::{Session, SessionEnvironment, SessionView};
+use minagent_core::session::{ReaderDocument, Session, SessionEnvironment, SessionView};
 use minagent_core::skills::{SkillInfo, SkillStore};
 use minagent_core::tools::{Tool, ToolRegistry};
 use minagent_core::{Error as CoreError, SessionStore};
@@ -968,6 +968,7 @@ pub async fn send_message(
     session_id: String,
     text: String,
     attachments: Option<Vec<Attachment>>,
+    reader_document: Option<ReaderDocument>,
 ) -> ApiResult<()> {
     let id = parse_uuid(&session_id)?;
     let attachments = attachments.unwrap_or_default();
@@ -992,10 +993,45 @@ pub async fn send_message(
         let state = app.state::<AppState>();
         validate_session_model(&state, id)?;
     }
-    let input = TurnInput::message_with_attachments(text, attachments);
+    let mut input = TurnInput::message_with_attachments(text, attachments);
+    if let Some(document) = reader_document {
+        input = input.with_system_notice(document.notice());
+    }
     let slot = begin_run(&app, id)?;
     spawn_run(app, id, RunInput::Turn(input), slot);
     Ok(())
+}
+
+const MAX_READER_PDF_BYTES: u64 = 128 * 1024 * 1024;
+
+/// 桌面端通过系统文件对话框取得 PDF 路径后，读取原始字节交给 PDF.js。
+/// 仅接受 PDF 扩展名并限制大小，返回 ArrayBuffer（不经过 JSON/base64）。
+#[tauri::command]
+pub async fn read_pdf_file(path: String) -> ApiResult<tauri::ipc::Response> {
+    let file_path = PathBuf::from(&path);
+    let is_pdf = file_path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"));
+    if !is_pdf {
+        return Err(ApiError::new("bad_request", "只能打开 PDF 文件"));
+    }
+    let metadata = tokio::fs::metadata(&file_path)
+        .await
+        .map_err(|error| ApiError::new("io", format!("无法读取 PDF 文件：{error}")))?;
+    if !metadata.is_file() {
+        return Err(ApiError::new("bad_request", "所选路径不是文件"));
+    }
+    if metadata.len() > MAX_READER_PDF_BYTES {
+        return Err(ApiError::new(
+            "bad_request",
+            "PDF 超过 128 MB，当前阅读器无法一次载入这么大的文件。",
+        ));
+    }
+    let bytes = tokio::fs::read(&file_path)
+        .await
+        .map_err(|error| ApiError::new("io", format!("无法读取 PDF 文件：{error}")))?;
+    Ok(tauri::ipc::Response::new(bytes))
 }
 
 #[tauri::command]

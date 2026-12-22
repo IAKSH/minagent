@@ -23,8 +23,8 @@ pub use media_server::MediaServer;
 pub use model::{ModelRef, ModelSelection, ModelView, ReasoningEffort, ResolvedModel};
 pub use runtime::{SessionRuntime, ShellCommand, ShellLauncher};
 pub use session::{
-    CompactionRecord, Message, Role, Session, SessionEnvironment, SessionStats, SessionSummary,
-    SessionView, ToolCall,
+    CompactionRecord, Message, ReaderDocument, Role, Session, SessionEnvironment, SessionStats,
+    SessionSummary, SessionView, ToolCall,
 };
 pub use skills::{Skill, SkillSource, SkillStore};
 pub use store::SessionStore;

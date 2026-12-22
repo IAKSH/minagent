@@ -10,6 +10,7 @@ import type {
   PluginUiState,
   McpServerConfig,
   McpServerInfo,
+  ReaderDocument,
   ReasoningEffort,
   ProotStatus,
   RunStatus,
@@ -74,8 +75,19 @@ export const api = {
   deleteSession: (sessionId: string) => invoke<void>("delete_session", { sessionId }),
   saveAttachment: (sessionId: string, name: string, mime: string, data: string) =>
     invoke<Attachment>("save_attachment", { sessionId, name, mime, data }),
-  sendMessage: (sessionId: string, text: string, attachments: Attachment[] = []) =>
-    invoke<void>("send_message", { sessionId, text, attachments }),
+  sendMessage: (
+    sessionId: string,
+    text: string,
+    attachments: Attachment[] = [],
+    readerDocument: ReaderDocument | null = null,
+  ) =>
+    invoke<void>("send_message", {
+      sessionId,
+      text,
+      attachments,
+      readerDocument,
+    }),
+  readPdfFile: (path: string) => invoke<ArrayBuffer>("read_pdf_file", { path }),
   retryTurn: (sessionId: string) => invoke<void>("retry_turn", { sessionId }),
   cancelTurn: (sessionId: string) => invoke<void>("cancel_turn", { sessionId }),
   compactSession: (sessionId: string) => invoke<void>("compact_session", { sessionId }),

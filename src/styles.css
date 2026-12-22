@@ -62,6 +62,9 @@
   /* Effects */
   --focus: rgba(37, 99, 235, 0.22);
   --selection: #c9ddfc;
+  --pdf-search-hit: rgba(250, 204, 21, 0.42);
+  --pdf-search-hit-active: rgba(249, 115, 22, 0.58);
+  --pdf-search-hit-border: rgba(180, 83, 9, 0.42);
   --scrollbar: #c6d5e8;
   --scrollbar-hover: #adc2da;
   --shadow: 0 1px 2px rgba(13, 28, 52, 0.05), 0 10px 30px rgba(13, 28, 52, 0.08);
@@ -129,6 +132,9 @@
 
   --focus: rgba(92, 158, 255, 0.32);
   --selection: #2c446b;
+  --pdf-search-hit: rgba(250, 204, 21, 0.36);
+  --pdf-search-hit-active: rgba(251, 146, 60, 0.62);
+  --pdf-search-hit-border: rgba(251, 146, 60, 0.55);
   --scrollbar: #4a4a44;
   --scrollbar-hover: #5a5a52;
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 14px 36px rgba(0, 0, 0, 0.32);
@@ -3499,6 +3505,15 @@ kbd {
   flex: 0 0 auto;
 }
 
+.reader-search-toggle.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.reader-search-toggle:disabled {
+  opacity: 0.35;
+}
+
 .reader-body {
   position: relative;
   flex: 1;
@@ -3506,6 +3521,76 @@ kbd {
   display: flex;
   overflow: hidden;
   background: var(--pdf-backdrop);
+}
+
+.reader-search {
+  position: absolute;
+  top: 12px;
+  right: 16px;
+  z-index: 15;
+  width: min(380px, calc(100% - 24px));
+  padding: 5px 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: var(--shadow-lg);
+}
+
+.reader-search:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--focus), var(--shadow-lg);
+}
+
+.reader-search-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.reader-search-row > svg {
+  flex: 0 0 auto;
+  margin-left: 4px;
+  color: var(--muted);
+}
+
+.reader-search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 30px;
+  padding: 0 5px;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.reader-search-input::placeholder {
+  color: var(--faint);
+}
+
+.reader-search-count {
+  flex: 0 0 auto;
+  min-width: 34px;
+  padding: 0 4px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.reader-search-nav,
+.reader-search-close {
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
+}
+
+.reader-search-nav:disabled {
+  opacity: 0.35;
 }
 
 .pdf-viewport {
@@ -3557,6 +3642,26 @@ kbd {
 .pdf-canvas {
   display: block;
   background: #ffffff;
+}
+
+.pdf-search-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.pdf-search-hit {
+  position: absolute;
+  border-radius: 2px;
+  background: var(--pdf-search-hit);
+  box-shadow: inset 0 0 0 1px var(--pdf-search-hit-border);
+}
+
+.pdf-search-hit.active {
+  background: var(--pdf-search-hit-active);
+  box-shadow: inset 0 0 0 1px var(--pdf-search-hit-border);
 }
 
 .pdf-page-placeholder {
@@ -3625,6 +3730,16 @@ kbd {
   pointer-events: auto;
   -webkit-user-select: text;
   user-select: text;
+}
+
+/* WebKit paints a native selection over the font's ascent+descent box instead
+   of the CSS line box. Generic serif/sans-serif fallbacks (for example Noto
+   Serif CJK on Linux) have much taller metrics than a PDF's line pitch, so
+   multi-line selections overlap between adjacent lines. Clip the painting box
+   to the 1em line box; the transparent glyphs and hit testing are unchanged. */
+.pdf-text-layer span:not(.markedContent) {
+  height: 1em;
+  overflow: hidden;
 }
 
 .pdf-text-layer > :not(.markedContent),
@@ -4860,6 +4975,24 @@ kbd {
     font-size: 11px;
   }
 
+  .reader-search {
+    top: 8px;
+    right: 10px;
+    width: min(360px, calc(100% - 20px));
+  }
+
+  .reader-search-input {
+    height: 36px;
+    font-size: 16px;
+  }
+
+  .reader-search-nav,
+  .reader-search-close {
+    flex-basis: 40px;
+    width: 40px;
+    height: 40px;
+  }
+
   .ai-dialog {
     top: 0;
     right: 0;
@@ -4954,6 +5087,17 @@ kbd {
 
   .reader-open-btn span {
     display: none;
+  }
+
+  .reader-search {
+    top: 6px;
+    right: 6px;
+    width: calc(100% - 12px);
+  }
+
+  .reader-search-count {
+    min-width: 30px;
+    font-size: 9.5px;
   }
 
   .reader-controls {

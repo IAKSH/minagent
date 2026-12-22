@@ -32,6 +32,9 @@ pub enum AgentEvent {
     RunStarted {
         session_id: Uuid,
     },
+    SystemMessage {
+        message: Message,
+    },
     UserMessage {
         message: Message,
     },
@@ -88,6 +91,8 @@ pub enum AgentEvent {
 pub struct TurnInput {
     pub user_text: Option<String>,
     pub attachments: Vec<Attachment>,
+    /// 先于用户消息写入会话的系统消息（例如阅读器当前打开的 PDF）。
+    pub system_notices: Vec<String>,
     pub retry: bool,
 }
 
@@ -96,6 +101,7 @@ impl TurnInput {
         Self {
             user_text: Some(text.into()),
             attachments: Vec::new(),
+            system_notices: Vec::new(),
             retry: false,
         }
     }
@@ -104,14 +110,21 @@ impl TurnInput {
         Self {
             user_text: Some(text.into()),
             attachments,
+            system_notices: Vec::new(),
             retry: false,
         }
+    }
+
+    pub fn with_system_notice(mut self, notice: impl Into<String>) -> Self {
+        self.system_notices.push(notice.into());
+        self
     }
 
     pub fn retry() -> Self {
         Self {
             user_text: None,
             attachments: Vec::new(),
+            system_notices: Vec::new(),
             retry: true,
         }
     }
@@ -268,6 +281,10 @@ impl Agent {
                 return Err(Error::Config("消息不能为空".to_string()));
             }
             session.drop_incomplete_tail();
+            for notice in input.system_notices {
+                let message = session.append_system(notice);
+                sink.emit(AgentEvent::SystemMessage { message });
+            }
             let message = session.append_user_with_attachments(text, input.attachments);
             sink.persist(session);
             sink.emit(AgentEvent::UserMessage { message });
@@ -832,6 +849,37 @@ mod tests {
         assert!(events
             .iter()
             .any(|event| matches!(event, AgentEvent::TurnFinished { .. })));
+    }
+
+    #[tokio::test]
+    async fn system_notice_precedes_user_message() {
+        let llm = MockLlm::new(Vec::new());
+        let agent = agent_with(llm, Vec::new());
+        let mut session = Session::new(workspace());
+        let (mut sink, events) = sink();
+        agent
+            .run_turn(
+                &mut session,
+                TurnInput::message("看看这篇论文").with_system_notice("阅读器打开了论文"),
+                &mut sink,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(session.messages.len(), 2);
+        assert_eq!(session.messages[0].role, crate::session::Role::System);
+        assert_eq!(session.messages[0].content, "阅读器打开了论文");
+        assert_eq!(session.messages[1].role, crate::session::Role::User);
+        let events = events.lock().unwrap();
+        let system_index = events
+            .iter()
+            .position(|event| matches!(event, AgentEvent::SystemMessage { .. }))
+            .expect("system message event");
+        let user_index = events
+            .iter()
+            .position(|event| matches!(event, AgentEvent::UserMessage { .. }))
+            .expect("user message event");
+        assert!(system_index < user_index);
     }
 
     #[tokio::test]

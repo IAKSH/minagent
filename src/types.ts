@@ -17,6 +17,13 @@ export interface Attachment {
   kind: string;
 }
 
+/** 阅读器中当前打开的 PDF，在下一次用户发送时作为系统消息附在用户消息之前。 */
+export interface ReaderDocument {
+  name: string;
+  path?: string | null;
+  pages?: number | null;
+}
+
 export interface Message {
   id: string;
   role: Role;
@@ -336,6 +343,7 @@ export interface McpServerInfo extends McpServerConfig {
 
 export type AgentEvent =
   | { type: "run_started"; session_id: string }
+  | { type: "system_message"; session_id: string; message: Message }
   | { type: "user_message"; session_id: string; message: Message }
   | { type: "assistant_delta"; session_id: string; text: string }
   | { type: "reasoning_delta"; session_id: string; text: string }

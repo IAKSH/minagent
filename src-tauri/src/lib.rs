@@ -81,6 +81,7 @@ pub fn run() {
             commands::rename_session,
             commands::delete_session,
             commands::save_attachment,
+            commands::read_pdf_file,
             commands::send_message,
             commands::retry_turn,
             commands::cancel_turn,

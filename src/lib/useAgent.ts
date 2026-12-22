@@ -5,6 +5,7 @@ import type {
   Attachment,
   Config,
   Message,
+  ReaderDocument,
   ReasoningEffort,
   SessionView,
   SessionSummary,
@@ -12,6 +13,7 @@ import type {
   ToastMessage,
 } from "../types";
 import { truncateOutputTail } from "./format";
+import { readFileAsBase64 } from "./files";
 import { api, errorMessage, listenAgentEvents } from "./ipc";
 import { getAndroidNativeLibDir, syncNativeRunActive } from "./nativeChrome";
 
@@ -61,6 +63,8 @@ export interface AgentController {
   statsOpen: boolean;
   setStatsOpen: (open: boolean) => void;
   send: (text: string, files?: File[]) => Promise<void>;
+  /** 记录阅读器当前打开的 PDF；下一次发送时作为系统消息附在用户消息前。 */
+  setReaderDocument: (document: ReaderDocument | null) => void;
   stop: () => Promise<void>;
   retry: () => Promise<void>;
   compact: () => Promise<void>;
@@ -80,26 +84,6 @@ export interface AgentController {
   clearError: () => void;
 }
 
-function readFileAsBase64(file: File): Promise<{ data: string; mime: string }> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error(`读取文件失败：${file.name}`));
-    reader.onload = () => {
-      const result = String(reader.result ?? "");
-      const comma = result.indexOf(",");
-      if (comma < 0) {
-        reject(new Error(`读取文件失败：${file.name}`));
-        return;
-      }
-      resolve({
-        data: result.slice(comma + 1),
-        mime: file.type || "application/octet-stream",
-      });
-    };
-    reader.readAsDataURL(file);
-  });
-}
-
 export function useAgent(): AgentController {
   const [config, setConfig] = useState<Config | null>(null);
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
@@ -112,6 +96,7 @@ export function useAgent(): AgentController {
 
   const sessionRef = useRef<SessionView | null>(null);
   const runsRef = useRef<Record<string, RunState>>({});
+  const readerDocumentRef = useRef<ReaderDocument | null>(null);
   const sessionRequestRef = useRef(0);
   const initialized = useRef(false);
 
@@ -210,6 +195,10 @@ export function useAgent(): AgentController {
       delete next[sessionId];
       return next;
     });
+  }, []);
+
+  const setReaderDocument = useCallback((document: ReaderDocument | null) => {
+    readerDocumentRef.current = document;
   }, []);
 
   const appendRunMessage = useCallback(
@@ -322,6 +311,9 @@ export function useAgent(): AgentController {
           break;
         }
         case "user_message":
+          appendRunMessage(event.session_id, event.message);
+          break;
+        case "system_message":
           appendRunMessage(event.session_id, event.message);
           break;
         case "assistant_delta": {
@@ -549,7 +541,11 @@ export function useAgent(): AgentController {
             await api.saveAttachment(target.id, file.name, mime, data),
           );
         }
-        await api.sendMessage(target.id, trimmed, attachments);
+        const readerDocument = readerDocumentRef.current;
+        await api.sendMessage(target.id, trimmed, attachments, readerDocument);
+        if (readerDocumentRef.current === readerDocument) {
+          readerDocumentRef.current = null;
+        }
       } catch (err) {
         endRun(target.id);
         setSessionError(errorMessage(err), target.id);
@@ -797,6 +793,7 @@ export function useAgent(): AgentController {
       statsOpen,
       setStatsOpen,
       send,
+      setReaderDocument,
       stop,
       retry,
       compact,
@@ -827,6 +824,7 @@ export function useAgent(): AgentController {
       notice,
       statsOpen,
       send,
+      setReaderDocument,
       stop,
       retry,
       compact,

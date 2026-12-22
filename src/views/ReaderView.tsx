@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type DragEvent as ReactDragEvent,
@@ -18,7 +19,16 @@ import PdfPage from "../components/PdfPage";
 import ChatView from "./ChatView";
 import type { ComposerInjection } from "../components/Composer";
 import { formatTime, truncate } from "../lib/format";
+import { MAX_ATTACHMENT_BYTES, readFileAsBase64 } from "../lib/files";
+import { api, errorMessage } from "../lib/ipc";
 import { registerBackHandler } from "../lib/nativeChrome";
+import {
+  normalizeSearchQuery,
+  searchPdfDocument,
+  type PageSearchIndex,
+  type SearchMatch,
+} from "../lib/pdfSearch";
+import { pickPdfFile } from "../lib/pickFile";
 import { PDF_BASE_SCALE, pdfjs } from "../lib/pdfjs";
 import type { AgentController } from "../lib/useAgent";
 import type { PluginsController } from "../lib/usePlugins";
@@ -237,6 +247,12 @@ export default function ReaderView({
   const [opening, setOpening] = useState(false);
   const [pagesLoading, setPagesLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchMatches, setSearchMatches] = useState<SearchMatch[]>([]);
+  const [searchIndex, setSearchIndex] = useState(-1);
+  const [searchBusy, setSearchBusy] = useState(false);
+  const [searchSearched, setSearchSearched] = useState(false);
   const [pageSizes, setPageSizes] = useState<PageSize[] | null>(null);
   const [zoom, setZoom] = useState(1);
   const [renderZoom, setRenderZoom] = useState(1);
@@ -258,6 +274,7 @@ export default function ReaderView({
   const viewportRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const screenshotLayerRef = useRef<HTMLDivElement>(null);
 
   const loadingTaskRef = useRef<PDFDocumentLoadingTask | null>(null);
@@ -288,10 +305,15 @@ export default function ReaderView({
   } | null>(null);
   const captureSeqRef = useRef(0);
   const injectionSeqRef = useRef(0);
+  const searchSeqRef = useRef(0);
+  const pageSearchCacheRef = useRef<
+    Map<number, Promise<PageSearchIndex>>
+  >(new Map());
 
   const currentSession = agent.session;
   const sessionId = currentSession?.id ?? "";
   const sessionRunning = agent.runningSessionIds.includes(sessionId);
+  const setReaderDocument = agent.setReaderDocument;
 
   const applyView = useCallback((x: number, y: number, zoom: number) => {
     panRef.current = { x, y };
@@ -493,16 +515,159 @@ export default function ReaderView({
     setDropActive(false);
   }, []);
 
+  const navigateToSearchMatch = useCallback(
+    (match: SearchMatch) => {
+      const viewport = viewportRef.current;
+      const box = pageBoxesRef.current[match.pageNumber - 1];
+      if (!viewport || !box) return;
+      const currentZoom = zoomRef.current;
+      const contentX = box.left + match.left + match.width / 2;
+      const contentY = box.top + match.top + match.height / 2;
+      const constrained = constrain(
+        viewport.clientWidth * 0.5 - contentX * currentZoom,
+        viewport.clientHeight * 0.36 - contentY * currentZoom,
+        currentZoom,
+      );
+      applyView(constrained.x, constrained.y, currentZoom);
+      scheduleViewUpdate();
+      setPageNumber(match.pageNumber);
+    },
+    [applyView, constrain, scheduleViewUpdate],
+  );
+
+  const stepSearchMatch = useCallback(
+    (delta: number) => {
+      if (searchMatches.length === 0) return;
+      const next =
+        (Math.max(0, searchIndex) + delta + searchMatches.length) %
+        searchMatches.length;
+      setSearchIndex(next);
+      navigateToSearchMatch(searchMatches[next]);
+    },
+    [navigateToSearchMatch, searchIndex, searchMatches],
+  );
+
+  const openSearch = useCallback(() => {
+    if (!pdf) return;
+    resetTransientUi();
+    setSessionMenuOpen(false);
+    setSearchOpen(true);
+    window.requestAnimationFrame(() => {
+      const input = searchInputRef.current;
+      input?.focus();
+      input?.select();
+    });
+  }, [pdf, resetTransientUi]);
+
+  const closeSearch = useCallback(() => {
+    searchSeqRef.current += 1;
+    setSearchOpen(false);
+    setSearchQuery("");
+    setSearchMatches([]);
+    setSearchIndex(-1);
+    setSearchBusy(false);
+    setSearchSearched(false);
+  }, []);
+
+  useEffect(() => {
+    if (!pdf || !searchOpen) {
+      searchSeqRef.current += 1;
+      setSearchMatches([]);
+      setSearchIndex(-1);
+      setSearchBusy(false);
+      setSearchSearched(false);
+      return;
+    }
+    const query = normalizeSearchQuery(searchQuery);
+    if (!query) {
+      searchSeqRef.current += 1;
+      setSearchMatches([]);
+      setSearchIndex(-1);
+      setSearchBusy(false);
+      setSearchSearched(false);
+      return;
+    }
+    const sequence = ++searchSeqRef.current;
+    setSearchBusy(true);
+    setSearchSearched(false);
+    setSearchMatches([]);
+    setSearchIndex(-1);
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const matches = await searchPdfDocument(
+            pdf,
+            query,
+            pageSearchCacheRef.current,
+            () => sequence !== searchSeqRef.current,
+          );
+          if (sequence !== searchSeqRef.current) return;
+          setSearchMatches(matches);
+          setSearchBusy(false);
+          setSearchSearched(true);
+          if (matches.length > 0) {
+            setSearchIndex(0);
+            navigateToSearchMatch(matches[0]);
+          }
+        } catch (reason) {
+          if (sequence !== searchSeqRef.current) return;
+          console.warn("搜索 PDF 内容失败", reason);
+          setSearchMatches([]);
+          setSearchBusy(false);
+          setSearchSearched(true);
+        }
+      })();
+    }, 160);
+    return () => window.clearTimeout(timer);
+  }, [navigateToSearchMatch, pdf, searchOpen, searchQuery]);
+
+  const searchMatchesByPage = useMemo(() => {
+    const map = new Map<number, SearchMatch[]>();
+    for (const match of searchMatches) {
+      const list = map.get(match.pageNumber);
+      if (list) list.push(match);
+      else map.set(match.pageNumber, [match]);
+    }
+    return map;
+  }, [searchMatches]);
+  const activeSearchId =
+    searchIndex >= 0 ? (searchMatches[searchIndex]?.id ?? null) : null;
+  const searchCountLabel = searchBusy
+    ? "搜索中…"
+    : searchQuery.trim()
+      ? searchMatches.length > 0
+        ? `${Math.max(0, searchIndex) + 1} / ${searchMatches.length}`
+        : searchSearched
+          ? "无结果"
+          : ""
+      : "";
+
   const notify = useCallback((message: string) => {
     setError(message);
   }, []);
 
-  const openFilePicker = useCallback(() => {
-    fileInputRef.current?.click();
-  }, []);
+  const saveReaderCopy = useCallback(
+    async (file: File, targetSessionId: string): Promise<string | null> => {
+      if (!targetSessionId || file.size > MAX_ATTACHMENT_BYTES) return null;
+      try {
+        const { data } = await readFileAsBase64(file);
+        const saved = await api.saveAttachment(
+          targetSessionId,
+          file.name,
+          "application/pdf",
+          data,
+        );
+        return saved.path;
+      } catch (reason) {
+        console.warn("无法保存 PDF 副本供 AI 读取", reason);
+        return null;
+      }
+    },
+    [],
+  );
 
   const loadFile = useCallback(
-    async (file: File) => {
+    async (file: File, sourcePath?: string | null) => {
       if (
         file.type !== "application/pdf" &&
         !file.name.toLowerCase().endsWith(".pdf")
@@ -516,6 +681,15 @@ export default function ReaderView({
       }
       resetTransientUi();
       setError(null);
+      setReaderDocument(null);
+      searchSeqRef.current += 1;
+      pageSearchCacheRef.current.clear();
+      setSearchOpen(false);
+      setSearchQuery("");
+      setSearchMatches([]);
+      setSearchIndex(-1);
+      setSearchBusy(false);
+      setSearchSearched(false);
       setOpening(true);
       setSessionMenuOpen(false);
       setFileName(file.name);
@@ -554,9 +728,20 @@ export default function ReaderView({
           void task.destroy();
           return;
         }
+        let path = sourcePath ?? null;
+        if (!path) path = await saveReaderCopy(file, sessionId);
+        if (sequence !== loadSeqRef.current) {
+          void task.destroy();
+          return;
+        }
         setPdf(document);
         setNumPages(document.numPages);
         setPageNumber(1);
+        setReaderDocument({
+          name: file.name,
+          path,
+          pages: document.numPages,
+        });
       } catch (reason) {
         if (sequence !== loadSeqRef.current) return;
         notify(friendlyPdfError(reason));
@@ -568,8 +753,41 @@ export default function ReaderView({
         if (sequence === loadSeqRef.current) setOpening(false);
       }
     },
-    [notify, resetTransientUi],
+    [notify, resetTransientUi, saveReaderCopy, sessionId, setReaderDocument],
   );
+
+  const loadPath = useCallback(
+    async (path: string) => {
+      const name = path.split(/[\\/]/).pop() || "document.pdf";
+      if (!name.toLowerCase().endsWith(".pdf")) {
+        notify("这里只支持打开 PDF 文件。");
+        return;
+      }
+      try {
+        const buffer = await api.readPdfFile(path);
+        const file = new File([buffer], name, { type: "application/pdf" });
+        await loadFile(file, path);
+      } catch (reason) {
+        notify(`打开 PDF 失败：${errorMessage(reason)}`);
+      }
+    },
+    [loadFile, notify],
+  );
+
+  const openFilePicker = useCallback(() => {
+    if (!agent.appInfo || agent.appInfo.platform === "android") {
+      fileInputRef.current?.click();
+      return;
+    }
+    pickPdfFile()
+      .then((path) => {
+        if (path) return loadPath(path);
+      })
+      .catch((reason) => {
+        console.warn("系统文件选择器不可用，改用文件输入框", reason);
+        fileInputRef.current?.click();
+      });
+  }, [agent.appInfo, loadPath]);
 
   // Load every page's base size once. Page canvases and text layers are
   // created lazily by PdfPage as the continuous document is panned.
@@ -729,7 +947,8 @@ export default function ReaderView({
   ]);
 
   // Ctrl + wheel (and trackpad pinch) zoom around the cursor. A plain wheel
-  // scrolls the page vertically, matching the feel of a normal document.
+  // scrolls vertically; Shift + wheel pans horizontally. Browsers differ on
+  // whether Shift puts the delta in deltaY or deltaX, so accept either.
   useEffect(() => {
     const viewport = viewportRef.current;
     if (!viewport) return;
@@ -746,10 +965,23 @@ export default function ReaderView({
         });
         return;
       }
-      const lineScale = event.deltaMode === 1 ? 16 : 1;
-      const dx = event.shiftKey ? event.deltaY : event.deltaX;
-      const dy = event.shiftKey ? 0 : event.deltaY;
-      panBy(-dx * lineScale, -dy * lineScale);
+      const lineScale =
+        event.deltaMode === 1
+          ? 16
+          : event.deltaMode === 2
+            ? event.shiftKey
+              ? viewport.clientWidth
+              : viewport.clientHeight
+            : 1;
+      if (event.shiftKey) {
+        const horizontal =
+          Math.abs(event.deltaY) > Math.abs(event.deltaX)
+            ? event.deltaY
+            : event.deltaX;
+        panBy(-horizontal * lineScale, 0);
+        return;
+      }
+      panBy(-event.deltaX * lineScale, -event.deltaY * lineScale);
     };
     viewport.addEventListener("wheel", onWheel, { passive: false });
     return () => viewport.removeEventListener("wheel", onWheel);
@@ -778,12 +1010,35 @@ export default function ReaderView({
     };
   }, [active]);
 
+  // Ctrl/Cmd + F opens the in-document search box, matching browser habit.
+  useEffect(() => {
+    if (!active) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        !(event.ctrlKey || event.metaKey) ||
+        event.altKey ||
+        event.key.toLowerCase() !== "f"
+      ) {
+        return;
+      }
+      if (!pdf) return;
+      event.preventDefault();
+      openSearch();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [active, openSearch, pdf]);
+
   // Close transient surfaces on Escape, and let the Android back button close
   // them before it falls back to the native exit behaviour.
   useEffect(() => {
     if (!active) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
+      if (searchOpen) {
+        closeSearch();
+        return;
+      }
       if (captureMode) {
         captureSeqRef.current += 1;
         setCaptureMode(false);
@@ -806,11 +1061,23 @@ export default function ReaderView({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [active, aiOpen, captureMode, contextMenu, sessionMenuOpen]);
+  }, [
+    active,
+    aiOpen,
+    captureMode,
+    closeSearch,
+    contextMenu,
+    searchOpen,
+    sessionMenuOpen,
+  ]);
 
   useEffect(() => {
     if (!active) return;
     return registerBackHandler(() => {
+      if (searchOpen) {
+        closeSearch();
+        return true;
+      }
       if (sessionMenuOpen) {
         setSessionMenuOpen(false);
         return true;
@@ -833,7 +1100,15 @@ export default function ReaderView({
       }
       return false;
     });
-  }, [active, aiOpen, captureMode, contextMenu, sessionMenuOpen]);
+  }, [
+    active,
+    aiOpen,
+    captureMode,
+    closeSearch,
+    contextMenu,
+    searchOpen,
+    sessionMenuOpen,
+  ]);
 
   useEffect(() => {
     if (!contextMenu) return;
@@ -1483,6 +1758,22 @@ export default function ReaderView({
         />
         <button
           type="button"
+          className={`icon-btn reader-search-toggle${
+            searchOpen ? " active" : ""
+          }`}
+          aria-label="搜索 PDF 内容"
+          title="搜索内容 (Ctrl+F)"
+          aria-pressed={searchOpen}
+          onClick={() => {
+            if (searchOpen) closeSearch();
+            else openSearch();
+          }}
+          disabled={!pdf}
+        >
+          <Icon name="search" size={16} />
+        </button>
+        <button
+          type="button"
           className="btn btn-sm reader-open-btn"
           aria-label={pdf ? "打开 PDF" : "选择 PDF"}
           onClick={openFilePicker}
@@ -1527,6 +1818,8 @@ export default function ReaderView({
                       index >= visibleRange.start && index <= visibleRange.end
                     }
                     renderZoom={renderZoom}
+                    searchMatches={searchMatchesByPage.get(index + 1)}
+                    activeSearchId={activeSearchId}
                   />
                 ))}
               </div>
@@ -1540,8 +1833,9 @@ export default function ReaderView({
               </span>
               <h1>打开一篇论文开始读</h1>
               <p>
-                选择或拖入本机 PDF，滚轮上下连续阅读，拖动平移，按住 Ctrl
-                滚轮缩放。选中文字或框选页面，右键就能把内容送进 AI
+                选择或拖入本机 PDF，滚轮上下连续阅读，按住 Shift
+                滚轮横向移动，拖动平移，按住 Ctrl 滚轮缩放，Ctrl + F
+                搜索正文。选中文字或框选页面，右键就能把内容送进 AI
                 输入框。
               </p>
               <button
@@ -1622,6 +1916,63 @@ export default function ReaderView({
             </div>
           ) : null}
         </div>
+
+        {searchOpen && pdf && !captureMode ? (
+          <div className="reader-search" role="search">
+            <div className="reader-search-row">
+              <Icon name="search" size={15} />
+              <input
+                ref={searchInputRef}
+                className="reader-search-input"
+                type="text"
+                value={searchQuery}
+                placeholder="搜索 PDF 内容"
+                aria-label="搜索 PDF 内容"
+                spellCheck={false}
+                autoComplete="off"
+                onChange={(event) => setSearchQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    stepSearchMatch(event.shiftKey ? -1 : 1);
+                  }
+                }}
+              />
+              <span className="reader-search-count" aria-live="polite">
+                {searchCountLabel}
+              </span>
+              <button
+                type="button"
+                className="icon-btn reader-search-nav"
+                aria-label="上一个匹配"
+                title="上一个 (Shift+Enter)"
+                onClick={() => stepSearchMatch(-1)}
+                disabled={searchMatches.length === 0}
+              >
+                <Icon name="chevron-up" size={15} />
+              </button>
+              <button
+                type="button"
+                className="icon-btn reader-search-nav"
+                aria-label="下一个匹配"
+                title="下一个 (Enter)"
+                onClick={() => stepSearchMatch(1)}
+                disabled={searchMatches.length === 0}
+              >
+                <Icon name="chevron-down" size={15} />
+              </button>
+              <button
+                type="button"
+                className="icon-btn reader-search-close"
+                aria-label="关闭搜索"
+                title="关闭 (Esc)"
+                onClick={closeSearch}
+              >
+                <Icon name="close" size={15} />
+              </button>
+            </div>
+          </div>
+        ) : null}
 
         {pageSizes && !captureMode ? (
           <div className="reader-controls" aria-label="PDF 阅读控制">
