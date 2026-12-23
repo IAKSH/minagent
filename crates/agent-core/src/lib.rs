@@ -6,6 +6,7 @@ pub mod error;
 pub mod llm;
 pub mod media;
 pub mod media_server;
+pub mod memory;
 pub mod model;
 pub mod runtime;
 pub mod session;

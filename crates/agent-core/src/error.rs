@@ -26,6 +26,8 @@ pub enum Error {
     Session(String),
     #[error("媒体错误: {0}")]
     Media(String),
+    #[error("记忆检索错误: {0}")]
+    Memory(String),
 }
 
 impl From<reqwest::Error> for Error {

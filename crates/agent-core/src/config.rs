@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::{Error, Result};
+use crate::memory::MemoryConfig;
 
 pub use crate::model::{
     default_base_url, default_context_window, default_max_output_tokens, default_model,
@@ -217,6 +218,8 @@ pub struct Config {
     #[serde(default)]
     pub web: WebConfig,
     #[serde(default)]
+    pub memory: MemoryConfig,
+    #[serde(default)]
     pub workspace: Option<String>,
 }
 
@@ -237,6 +240,7 @@ impl Default for Config {
             plugins_disabled: Vec::new(),
             mcp_servers: Vec::new(),
             web: WebConfig::default(),
+            memory: MemoryConfig::default(),
             workspace: None,
         }
     }
@@ -519,6 +523,7 @@ impl Config {
                 (!prompt.is_empty()).then(|| prompt.to_string())
             });
         self.web.normalize();
+        self.memory.normalize();
         if let Some(workspace) = &self.workspace {
             if workspace.trim().is_empty() {
                 self.workspace = None;
@@ -531,6 +536,10 @@ impl Config {
             self.web.validate()?;
         }
         Ok(())
+    }
+
+    pub fn validate_memory(&self) -> Result<()> {
+        self.memory.validate()
     }
 
     pub fn find_provider_model(
@@ -702,6 +711,16 @@ mod tests {
         let encoded = serde_json::to_string(&config).unwrap();
         let decoded: Config = serde_json::from_str(&encoded).unwrap();
         assert!(!decoded.providers[0].models[0].supports_images);
+    }
+
+    #[test]
+    fn memory_config_is_optional_and_validated_when_enabled() {
+        let mut config: Config = serde_json::from_str("{}").unwrap();
+        assert!(!config.memory.enabled);
+        config.memory.enabled = true;
+        assert!(config.validate_memory().is_err());
+        config.memory.embedding.api_key = "test-key".to_string();
+        assert!(config.validate_memory().is_ok());
     }
 
     #[test]
