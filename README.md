@@ -62,6 +62,7 @@
 `src/components/Markdown.tsx` 负责渲染用户与 assistant 消息：
 
 - GFM（表格、任务列表、删除线……）+ KaTeX（`$行内$`、`$$块级$$`），公式不合法时以红色错误样式展示，不会中断渲染；
+- 系统提示里有「数学公式」规则：要求模型用 `$...$` / `$$...$$` 输出公式，不要用 `\(...\)`、`\[...\]` 或代码块包裹；公式内容仍按 KaTeX 支持范围渲染；
 - `![alt](path)`、单独成行的视频/音频链接、`<video src=... controls>`、`<audio>` 以及独立的 `<img src=...>`（含段落中内联）都会渲染成对应媒体元素；
 - 音频可直接点击播放：`[说明](voice.mp3)`、`![说明](voice.mp3)` 或 `<audio src="..." controls>` 都支持（本机路径或远程 URL）；应用不内置 TTS/语音合成，模型只能引用已存在的音频文件，或由它调用的工具（如本机命令、插件、MCP）生成的音频文件/URL。
 - 本机路径按会话工作区解析（支持 `~`、`file://`、相对路径与 `%20` 转义），先由 `minagent_core::media` 校验；桌面端经 loopback 媒体服务（`127.0.0.1` 随机端口 + 随机 token）提供，视频支持 Range 请求、可拖动进度条；Android release 禁止 cleartext HTTP，因此走 Tauri asset 协议（`http://asset.localhost`）；

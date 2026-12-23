@@ -439,6 +439,8 @@ node scripts/version.mjs               # 输出 tag（去前导 v）或 <base>-<
 
 - 渲染入口是 `src/components/Markdown.tsx`：`react-markdown` + `remark-gfm` +
   `remark-math`/`rehype-katex`（KaTeX 字体随包构建），用户消息额外加 `remark-breaks`。
+- 默认系统提示的「数学公式」规则要求模型使用 `$...$` / `$$...$$`（不要用 `\(...\)`、`\[...\]`
+  或代码块包裹）；`remark-math` 默认只解析美元定界符，改公式渲染方式时同步这条提示。
 - 只解析「媒体」这一小部分 HTML（`src/components/markdown/rehypeMedia.ts`）：整段就是一个
   `<img>`/`<video>`/`<audio>` 时才转成元素，其余 raw HTML 保持按文本展示；不要为此引入
   raw HTML 渲染或去掉 CSP 限制。注意 mdast 的 raw `<img>` 不会变成 `img` 元素，必须在

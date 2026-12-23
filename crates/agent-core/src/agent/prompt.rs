@@ -81,6 +81,12 @@ PRoot 只提供 Linux 用户态，不是沙盒。\n"
 - 本地文件必须真实存在且扩展名为常见图片/视频/音频格式；相对路径基于会话工作区。\n\
 - 不要把媒体标签放进代码块，也不要用 `<div>`、`<figure>`、`<p>` 等 HTML 包裹或与其他 HTML 混写。\n\
 - 远程资源优先使用 `https://`（Android release WebView 不允许明文 HTTP）。\n\n\
+## 数学公式\n\
+对话以 Markdown + KaTeX 渲染，公式必须使用 `$` / `$$` 定界符，不要放进代码块：\n\
+- 行内公式：`$E = mc^2$`。\n\
+- 独立成行的块级公式：用 `$$` 包裹，例如 `$$\\sum_{{i=1}}^n i = \\frac{{n(n+1)}}{{2}}$$`，并让块级公式单独成行。\n\
+- 不要用 `\\(...\\)`、`\\[...\\]` 或裸的 `\\begin{{equation}}...\\end{{equation}}` 代替 `$` 定界符（Markdown 不识别这些定界符）；标准 LaTeX 命令和 `aligned` 等环境写在 `$$...$$` 内即可。\n\
+- 普通文本中的美元符号写成 `\\$`；多行推导优先用 `$$` + `aligned` 环境。\n\n\
 ## 技能目录\n\
 需要某技能时，先调用 `load_skill` 获取完整说明，再按说明执行。\n\
 {skills}"
@@ -125,6 +131,19 @@ mod tests {
         assert!(prompt.contains("<video src="));
         assert!(prompt.contains("音频使用"));
         assert!(prompt.contains("![说明](文件.mp3)"));
+    }
+
+    #[test]
+    fn includes_math_display_guidance() {
+        let prompt =
+            build_system_prompt(&Config::default(), "/tmp", &SessionEnvironment::Native, "");
+        assert!(prompt.contains("## 数学公式"));
+        assert!(prompt.contains("`$E = mc^2$`"));
+        assert!(prompt.contains("`$$\\sum_{i=1}^n i = \\frac{n(n+1)}{2}$$`"));
+        assert!(prompt.contains(
+            "不要用 `\\(...\\)`、`\\[...\\]` 或裸的 `\\begin{equation}...\\end{equation}` 代替 `$` 定界符"
+        ));
+        assert!(prompt.contains("普通文本中的美元符号写成 `\\$`"));
     }
 
     #[test]
