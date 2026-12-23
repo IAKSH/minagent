@@ -253,7 +253,7 @@ impl LlmClient for OpenAiClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::llm::ApiMessage;
+    use crate::llm::{ApiContentPart, ApiMessage};
 
     fn request(tools: Vec<ToolSpec>) -> ChatRequest {
         ChatRequest {
@@ -327,5 +327,21 @@ mod tests {
         let completion = parse_completion(&value);
         assert_eq!(completion.content, "summary");
         assert_eq!(completion.usage.unwrap().total_tokens, 5);
+    }
+
+    #[test]
+    fn serializes_inline_image_content_parts() {
+        let client = OpenAiClient::new("https://api.openai.com/v1").unwrap();
+        let mut request = request(Vec::new());
+        request.messages = vec![ApiMessage::user(vec![
+            ApiContentPart::text("看图"),
+            ApiContentPart::image_url("data:image/png;base64,AAAA"),
+        ])];
+        let body = client.body(&request, true).unwrap();
+        let content = &body["messages"][0]["content"];
+        assert_eq!(content[0]["type"], "text");
+        assert_eq!(content[0]["text"], "看图");
+        assert_eq!(content[1]["type"], "image_url");
+        assert_eq!(content[1]["image_url"]["url"], "data:image/png;base64,AAAA");
     }
 }

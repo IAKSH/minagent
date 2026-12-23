@@ -314,7 +314,7 @@ impl Agent {
             let system = self.system_prompt(session);
             let request = ChatRequest {
                 model: self.model.model.clone(),
-                messages: history::build_messages(session, &system),
+                messages: history::build_messages(session, &system, self.model.supports_images),
                 tools: self.tools.specs(),
                 temperature: self.model.temperature,
                 max_tokens: self.model.max_output_tokens,
@@ -325,6 +325,7 @@ impl Agent {
                 extra_body: self.model.extra_body.clone(),
                 include_usage: self.model.include_usage,
             };
+            let request_has_images = request.messages.iter().any(|message| message.has_images());
 
             session.stats.llm_calls += 1;
             let mut stream = self.llm.stream(request, cancel.clone());
@@ -413,6 +414,17 @@ impl Agent {
             }
 
             if let Some(error) = stream_error {
+                if request_has_images {
+                    if let Error::Api { status, .. } = &error {
+                        if matches!(*status, 400 | 413 | 415 | 422) {
+                            sink.emit(AgentEvent::Notice {
+                                level: "error".to_string(),
+                                message: "本次请求包含直接附加的图片。若 Provider 提示内容格式错误，请确认该模型支持图片输入（设置 → 模型 → 支持图片输入），或移除图片附件后重试。"
+                                    .to_string(),
+                            });
+                        }
+                    }
+                }
                 if !text.is_empty() {
                     session.append_interrupted_assistant(text, non_empty(reasoning));
                 }
@@ -567,6 +579,7 @@ impl Agent {
                 session.summary.as_deref(),
                 &session.messages,
                 &specs,
+                self.model.supports_images,
             );
             let must_compact = if attempt == 0 && force {
                 true

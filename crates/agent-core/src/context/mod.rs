@@ -40,8 +40,13 @@ pub fn stats_for(
     system_prompt: &str,
     tools: &[ToolSpec],
 ) -> ContextStats {
-    let estimated_tokens =
-        estimate::estimate_request(system_prompt, session.summary.as_deref(), &session.messages, tools);
+    let estimated_tokens = estimate::estimate_request(
+        system_prompt,
+        session.summary.as_deref(),
+        &session.messages,
+        tools,
+        model.supports_images,
+    );
     let threshold = threshold_tokens(config, model);
     ContextStats {
         estimated_tokens,

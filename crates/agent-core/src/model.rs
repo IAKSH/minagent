@@ -29,6 +29,10 @@ pub fn default_context_window() -> u32 {
     128_000
 }
 
+pub fn default_supports_images() -> bool {
+    true
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReasoningEffort {
@@ -82,6 +86,10 @@ pub struct ModelConfig {
     pub temperature: f32,
     pub max_output_tokens: u32,
     pub context_window: u32,
+    /// Whether user image attachments may be sent inline as `image_url`
+    /// content parts. Text-only models should turn this off.
+    #[serde(default = "default_supports_images")]
+    pub supports_images: bool,
     pub reasoning_effort: Option<ReasoningEffort>,
     pub extra_body: Option<Value>,
     pub include_usage: bool,
@@ -95,6 +103,7 @@ impl Default for ModelConfig {
             temperature: default_temperature(),
             max_output_tokens: default_max_output_tokens(),
             context_window: default_context_window(),
+            supports_images: default_supports_images(),
             reasoning_effort: None,
             extra_body: None,
             include_usage: true,
@@ -137,6 +146,7 @@ pub struct ResolvedModel {
     pub temperature: f32,
     pub max_output_tokens: u32,
     pub context_window: u32,
+    pub supports_images: bool,
     pub reasoning_effort: Option<ReasoningEffort>,
     pub extra_body: Option<Value>,
     pub include_usage: bool,

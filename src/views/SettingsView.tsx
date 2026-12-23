@@ -38,6 +38,7 @@ function emptyModel(): ModelConfig {
     temperature: 0.7,
     max_output_tokens: 4096,
     context_window: 128000,
+    supports_images: true,
     reasoning_effort: null,
     extra_body: null,
     include_usage: true,
@@ -567,7 +568,23 @@ export default function SettingsView({
                           />
                           <span>请求 usage</span>
                         </label>
+                        <label className="checkbox-line">
+                          <input
+                            type="checkbox"
+                            checked={model.supports_images}
+                            onChange={(event) =>
+                              patch((next) => {
+                                next.providers[providerIndex].models[modelIndex].supports_images =
+                                  event.target.checked;
+                              })
+                            }
+                          />
+                          <span>支持图片输入</span>
+                        </label>
                       </div>
+                      <p className="hint">
+                        开启后，用户发送的图片附件（PNG/JPEG/WebP/GIF，单张 ≤ 20 MB、每条消息合计 ≤ 32 MB）会以 image_url 直接交给模型；纯文本模型请关闭。
+                      </p>
                       <label className="form-field">
                         <span>extra_body（JSON，仅此模型）</span>
                         <textarea

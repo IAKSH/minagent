@@ -467,6 +467,7 @@ impl Config {
                     temperature,
                     max_output_tokens,
                     context_window,
+                    supports_images: crate::model::default_supports_images(),
                     reasoning_effort: reasoning.as_deref().and_then(ReasoningEffort::parse),
                     extra_body: extra,
                     include_usage: usage,
@@ -560,6 +561,7 @@ impl Config {
             temperature: model.temperature,
             max_output_tokens: model.max_output_tokens,
             context_window: model.context_window,
+            supports_images: model.supports_images,
             reasoning_effort: selection.reasoning_effort,
             extra_body: model.extra_body.clone(),
             include_usage: model.include_usage,
@@ -683,6 +685,24 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_image_input_defaults_to_enabled_and_roundtrips() {
+        let mut config = Config::default();
+        assert!(config.providers[0].models[0].supports_images);
+        let mut legacy = serde_json::to_value(&config).unwrap();
+        legacy["providers"][0]["models"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("supports_images");
+        let decoded: Config = serde_json::from_value(legacy).unwrap();
+        assert!(decoded.providers[0].models[0].supports_images);
+
+        config.providers[0].models[0].supports_images = false;
+        let encoded = serde_json::to_string(&config).unwrap();
+        let decoded: Config = serde_json::from_str(&encoded).unwrap();
+        assert!(!decoded.providers[0].models[0].supports_images);
+    }
 
     #[test]
     fn old_config_without_web_defaults_to_disabled_bing() {

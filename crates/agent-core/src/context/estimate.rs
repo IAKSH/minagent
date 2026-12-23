@@ -1,7 +1,12 @@
 use serde_json::Value;
 
+use crate::attachment::can_inline_image;
 use crate::llm::ToolSpec;
 use crate::session::{Message, Role};
+
+/// Rough token cost of one inline image. Actual image tokens depend on the
+/// provider and image dimensions; this keeps compaction thresholds conservative.
+pub const IMAGE_INPUT_TOKEN_ESTIMATE: usize = 1_024;
 
 fn is_wide(c: char) -> bool {
     matches!(
@@ -68,8 +73,28 @@ pub fn estimate_message(message: &Message) -> usize {
     tokens
 }
 
+pub fn estimate_message_for_model(message: &Message, supports_images: bool) -> usize {
+    let mut tokens = estimate_message(message);
+    if supports_images && message.role == Role::User {
+        let images = message
+            .attachments
+            .iter()
+            .filter(|attachment| can_inline_image(attachment))
+            .count();
+        tokens += images * IMAGE_INPUT_TOKEN_ESTIMATE;
+    }
+    tokens
+}
+
 pub fn estimate_messages(messages: &[Message]) -> usize {
     messages.iter().map(estimate_message).sum()
+}
+
+pub fn estimate_messages_for_model(messages: &[Message], supports_images: bool) -> usize {
+    messages
+        .iter()
+        .map(|message| estimate_message_for_model(message, supports_images))
+        .sum()
 }
 
 pub fn estimate_tool_specs(tools: &[ToolSpec]) -> usize {
@@ -89,10 +114,11 @@ pub fn estimate_request(
     summary: Option<&str>,
     messages: &[Message],
     tools: &[ToolSpec],
+    supports_images: bool,
 ) -> usize {
     estimate_tokens(system)
         + summary.map(estimate_tokens).unwrap_or(0)
-        + estimate_messages(messages)
+        + estimate_messages_for_model(messages, supports_images)
         + estimate_tool_specs(tools)
         + 16
 }
@@ -119,5 +145,23 @@ mod tests {
         }];
         assert!(estimate_message(&message) > estimate_message(&Message::user("do it")));
     }
-}
 
+    #[test]
+    fn counts_inline_image_tokens_only_when_images_are_supported() {
+        let mut message = Message::user("看图");
+        message.attachments.push(crate::attachment::Attachment {
+            id: "1".to_string(),
+            name: "shot.png".to_string(),
+            path: "/tmp/shot.png".to_string(),
+            mime: "image/png".to_string(),
+            size: 1024,
+            kind: "image".to_string(),
+        });
+        let base = estimate_message(&message);
+        assert_eq!(
+            estimate_message_for_model(&message, true),
+            base + IMAGE_INPUT_TOKEN_ESTIMATE
+        );
+        assert_eq!(estimate_message_for_model(&message, false), base);
+    }
+}

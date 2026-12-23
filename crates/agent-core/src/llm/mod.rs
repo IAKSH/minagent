@@ -30,10 +30,71 @@ pub struct ApiToolCall {
     pub function: ApiFunction,
 }
 
+/// One entry of a content array in an OpenAI-compatible chat message.
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ApiContentPart {
+    Text { text: String },
+    ImageUrl { image_url: ApiImageUrl },
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ApiImageUrl {
+    pub url: String,
+}
+
+impl ApiContentPart {
+    pub fn text(text: impl Into<String>) -> Self {
+        Self::Text { text: text.into() }
+    }
+
+    pub fn image_url(url: impl Into<String>) -> Self {
+        Self::ImageUrl {
+            image_url: ApiImageUrl { url: url.into() },
+        }
+    }
+}
+
+/// Chat message content: plain text for ordinary messages, or an array of
+/// content parts when a user message carries inline images.
+#[derive(Clone, Debug, Serialize)]
+#[serde(untagged)]
+pub enum ApiContent {
+    Text(String),
+    Parts(Vec<ApiContentPart>),
+}
+
+impl ApiContent {
+    pub fn as_text(&self) -> Option<&str> {
+        match self {
+            Self::Text(text) => Some(text),
+            Self::Parts(_) => None,
+        }
+    }
+}
+
+impl From<String> for ApiContent {
+    fn from(value: String) -> Self {
+        Self::Text(value)
+    }
+}
+
+impl From<&str> for ApiContent {
+    fn from(value: &str) -> Self {
+        Self::Text(value.to_string())
+    }
+}
+
+impl From<Vec<ApiContentPart>> for ApiContent {
+    fn from(value: Vec<ApiContentPart>) -> Self {
+        Self::Parts(value)
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct ApiMessage {
     pub role: String,
-    pub content: String,
+    pub content: ApiContent,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_calls: Option<Vec<ApiToolCall>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -44,13 +105,13 @@ impl ApiMessage {
     pub fn system(content: impl Into<String>) -> Self {
         Self {
             role: "system".to_string(),
-            content: content.into(),
+            content: content.into().into(),
             tool_calls: None,
             tool_call_id: None,
         }
     }
 
-    pub fn user(content: impl Into<String>) -> Self {
+    pub fn user(content: impl Into<ApiContent>) -> Self {
         Self {
             role: "user".to_string(),
             content: content.into(),
@@ -62,7 +123,7 @@ impl ApiMessage {
     pub fn assistant(content: impl Into<String>, tool_calls: Vec<ApiToolCall>) -> Self {
         Self {
             role: "assistant".to_string(),
-            content: content.into(),
+            content: content.into().into(),
             tool_calls: if tool_calls.is_empty() {
                 None
             } else {
@@ -75,10 +136,21 @@ impl ApiMessage {
     pub fn tool(tool_call_id: impl Into<String>, content: impl Into<String>) -> Self {
         Self {
             role: "tool".to_string(),
-            content: content.into(),
+            content: content.into().into(),
             tool_calls: None,
             tool_call_id: Some(tool_call_id.into()),
         }
+    }
+
+    /// Whether this message carries an inline image part.
+    pub fn has_images(&self) -> bool {
+        matches!(
+            &self.content,
+            ApiContent::Parts(parts)
+                if parts
+                    .iter()
+                    .any(|part| matches!(part, ApiContentPart::ImageUrl { .. }))
+        )
     }
 }
 
@@ -133,4 +205,3 @@ pub trait LlmClient: Send + Sync {
 
     fn complete(&self, request: ChatRequest) -> BoxFuture<'static, Result<Completion>>;
 }
-

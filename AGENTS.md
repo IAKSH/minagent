@@ -16,7 +16,7 @@
 - 上下文 token 估算、阈值自动压缩（LLM 摘要）、精确 usage 统计
 - 思维链（`reasoning_content` / `reasoning` / `<thinking>` 标签）展示
 - 对话渲染：Markdown/GFM + KaTeX 公式，图片/视频/音频内联展示（本机路径经 loopback 媒体服务）
-- 附件上传：输入框选文件/粘贴文件，保存到工作区 `.minagent/uploads/<会话 ID>/`，消息记录附件元数据并把路径告诉模型
+- 附件上传：输入框选文件/粘贴文件，保存到工作区 `.minagent/uploads/<会话 ID>/`；图片在模型开启 `supports_images` 时作为 `image_url` 输入，其余附件把路径告诉模型
 - 原生插件：`.so`/`.dll`，C ABI v1 + JSON，插件可起线程/子进程，可扩展声明式 UI 或 `ui.js`
 - MCP 客户端：stdio 与 Streamable HTTP，工具自动并入 Agent 工具表
 - 会话级工作区选择（所有平台）与可选 Android PRoot 运行环境（仅 `run_command`；不是沙盒）
@@ -216,7 +216,7 @@ node scripts/version.mjs               # 输出 tag（去前导 v）或 <base>-<
 ### 多 Provider、模型选择与系统提示
 
 - `providers[].models[]` 保存 API 模型名、温度、max output tokens、**每模型**的
-  `context_window`、默认推理等级、extra_body 和 usage 开关；Provider 只保存 base URL、
+  `context_window`、`supports_images`（图片输入开关，默认开启）、默认推理等级、extra_body 和 usage 开关；Provider 只保存 base URL、
   API Key 与名称。API Key 留空时各自回退 `OPENAI_API_KEY`。
 - `default_model` 只用于新会话。会话创建后固定 `model_selection`（模型和推理等级），修改默认
   模型不会影响旧会话。新文件用 `model_state_initialized` 区分"已初始化但没有模型"和待迁移
@@ -378,9 +378,12 @@ node scripts/version.mjs               # 输出 tag（去前导 v）或 <base>-<
 - 发送：`src-tauri` 的命令 `save_attachment(session_id, name, mime, data)`（base64 传输，校验 ≤20 MB）
   返回保存后的 `Attachment`；`send_message(session_id, text, attachments)` 校验数量（≤8）与文件存在性后
   构造 `TurnInput::message_with_attachments`。`run_turn` 允许「只有附件、没有文字」的消息。
-- 模型侧：`agent/history.rs` 对带附件的 user 消息调用 `attachment::user_content_with_attachments`，
-  在正文末尾追加「[用户上传的附件，已保存到本机]」+ 名称/类型/大小/路径，再交给 LLM；**不要内联二进制**，
-  图片/视频/音频仍无法被模型直接看到。系统提示（`agent/prompt.rs`）说明了附件路径可让 Agent 用工具读取：
+- 模型侧：`agent/history.rs` 按模型快照的 `supports_images` 构造 user 消息。开启时，图片附件
+  （`image/png`、`image/jpeg`、`image/webp`、`image/gif`；单张 ≤20 MB、单条消息合计 ≤32 MB）
+  由 `attachment::inline_image_data_url` 读取并内联为 OpenAI 兼容的 `image_url` data URL；
+  文本部分由 `user_content_with_inlined_images` 生成，在附件清单中标注哪些图片已直接附上。
+  模型关闭开关、图片不可内联或超出预算时只保留路径说明。**不要内联音频/视频**。系统提示
+  （`agent/prompt.rs`）说明已附上的图片可直接查看、其余附件路径可让 Agent 用工具读取：
   文本用 `read_file`，PDF/Word/Excel/PowerPoint 用 `document_info` / `read_document` / `search_document`。
 - 前端：`Composer` 用隐藏的 `<input type="file" multiple>`（Android 依赖 wry 的 `onShowFileChooser`），
   `FileReader` 读成 base64 后逐个调 `save_attachment`，成功后再 `send_message`；发送失败保留草稿与附件。
@@ -442,8 +445,9 @@ node scripts/version.mjs               # 输出 tag（去前导 v）或 <base>-<
   `rehypeMedia` 的 raw 分支单独转换（`mediaFromRawHtml` 同时处理 img）；`<img>` 可以内联在
   段落文字中，`<div>`/`<figure>` 包裹或代码块里的标签仍按文本展示。
 - `agent/prompt.rs` 有「媒体展示」规则，教模型优先用 `![说明](路径或 URL)`、媒体标签单独成行、
-  本地文件需存在且扩展名受支持、远程资源优先 https；改渲染格式时同步改这条提示。模型本身
-  不能看到图片内容（无多模态输入）。
+  本地文件需存在且扩展名受支持、远程资源优先 https；改渲染格式时同步改这条提示。模型能否
+  看到图片取决于模型的 `supports_images` 开关：开启时图片附件以 `image_url` 输入，音频/视频
+  和未内联的图片仍只能看到路径。
 - 本机媒体路径必须走 Rust：`minagent_core::media::resolve_media_path` 负责 `~`、相对工作区、
   `file://`、百分号解码和扩展名白名单。
 - 桌面端（Linux/Windows）由 `minagent_core::media_server::MediaServer` 用
@@ -499,8 +503,9 @@ node scripts/version.mjs               # 输出 tag（去前导 v）或 <base>-<
 ## 当前已知缺口 / 可选后续
 
 - 无沙盒、无命令审批、无插件签名；原生插件崩溃会带崩应用。
-- 同一回合内工具顺序执行（不同会话可并行）；未实现子 agent / Responses API；模型输入不支持多模态
-  （上传的图片/视频只做渲染展示，模型只能拿到附件路径，不能直接看到画面）。
+- 同一回合内工具顺序执行（不同会话可并行）；未实现子 agent / Responses API。图片附件在模型的
+  `supports_images` 开启时作为 `image_url` 输入给模型；音频/视频仍只做渲染展示、模型只能拿到
+  附件路径，不能直接看到/听到内容。
 - 插件/MCP 管理器仍在 `src-tauri` 适配层（Rust 但与 Tauri 耦合）；若要可复用核心，
   可抽独立 runtime crate（`RuntimeEvent` + `RuntimeHost`）。
 - Android 应用内插件安装器未实现；通过 adb 安装到应用私有插件目录，或构建期预置。

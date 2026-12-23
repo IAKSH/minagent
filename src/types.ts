@@ -133,6 +133,7 @@ export interface ModelConfig {
   temperature: number;
   max_output_tokens: number;
   context_window: number;
+  supports_images: boolean;
   reasoning_effort: ReasoningEffort | null;
   extra_body: unknown;
   include_usage: boolean;
