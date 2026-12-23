@@ -6,6 +6,9 @@ import type {
   AppInfo,
   Attachment,
   Config,
+  MemoryConfig,
+  MemoryIndexScope,
+  MemoryStatus,
   PluginInfo,
   PluginUiState,
   McpServerConfig,
@@ -27,6 +30,21 @@ export const api = {
   saveConfig: (config: Config) => invoke<Config>("save_config", { config }),
   testWebSearch: (config: WebConfig, query: string) =>
     invoke<string>("test_web_search", { config, query }),
+  getMemoryStatus: () => invoke<MemoryStatus>("get_memory_status"),
+  testMemoryEmbedding: (config: MemoryConfig) =>
+    invoke<number>("test_memory_embedding", { config }),
+  indexMemoryWorkspace: (workspace?: string | null) =>
+    invoke<void>("index_memory_workspace", { workspace: workspace ?? null }),
+  rebuildMemoryIndex: (scope: MemoryIndexScope, workspace?: string | null) =>
+    invoke<void>("rebuild_memory_index", {
+      scope,
+      workspace: workspace ?? null,
+    }),
+  clearMemoryIndex: (scope: MemoryIndexScope, workspace?: string | null) =>
+    invoke<void>("clear_memory_index", {
+      scope,
+      workspace: workspace ?? null,
+    }),
   listProviderModels: (baseUrl: string, apiKey: string) =>
     invoke<string[]>("list_provider_models", { baseUrl, apiKey }),
   appInfo: () => invoke<AppInfo>("app_info"),

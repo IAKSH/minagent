@@ -8,7 +8,7 @@
 - **OpenAI 兼容 API**：Chat Completions + SSE 流式输出，支持 `base_url`、`extra_body`、`reasoning_effort`。
 - **Agent 循环**：多轮工具调用、可取消、可重试、逐 checkpoint 落盘；重试保留已完成的工具结果，网络中断留下的部分回复会续写而不是重跑整轮。
 - **多会话并行**：不同会话可以同时运行，各自独立流式输出、实时工具输出与停止；同一会话同一时刻只允许一个运行回合，运行期间可切换查看其他会话或新建会话并选择工作区。插件、MCP 与 PRoot 环境管理等全局操作仍要求所有会话空闲。
-- **工具**：`run_command`（Linux/Android `sh -c`，Windows `cmd /C`；Android PRoot 会话在 Linux 用户态 `/bin/sh` 中执行）、`read_file`、`write_file`、`list_dir`、`load_skill`、`document_info`、`read_document`、`search_document`、`web_search`、`web_fetch`。
+- **工具**：`run_command`（Linux/Android `sh -c`，Windows `cmd /C`；Android PRoot 会话在 Linux 用户态 `/bin/sh` 中执行）、`read_file`、`write_file`、`list_dir`、`load_skill`、`document_info`、`read_document`、`search_document`、`web_search`、`web_fetch`；启用记忆与检索时还有 `memory_search`、`knowledge_search`。
 - **会话工作区**：所有平台新建会话时可指定工作区（桌面端支持目录选择器，路径不存在会创建）；默认沿用设置页的默认工作区。发送首条消息后工作区固定，旧会话保留自己的路径。
 - **PDF 论文阅读**：默认主页面为本机 PDF 阅读器，全部页面上下连续排列，支持拖动平移、普通滚轮纵向滚动、Shift + 滚轮横向平移、Ctrl + 滚轮/双指缩放、翻页及「适应宽度 / 整页」；缩放后按当前倍率与屏幕像素比重渲染可见页面，保持清晰。顶栏搜索按钮或 Ctrl + F 可搜索全文正文，Enter / Shift+Enter 在匹配项间跳转并高亮当前页。打开 PDF 后，下一次发送消息会把当前文档（名称、页数、可访问路径）作为系统消息放在用户消息前，Agent 可直接用文档工具读取。右侧按钮唤出 AI 对话（桌面端可悬浮或展开为整页，窄屏自动整页），左上角切换会话。在 PDF 上右键可「快速截图」框选区域，或「引用」选中文字/光标所在行；结果只填入对话输入框，不会自动发送。
 - **Android Linux 环境（可选 PRoot）**：仅 Android arm64。在设置页安装 Debian 13 或 Alpine 3.22 rootfs 后，可为某个会话选择 PRoot 环境；`run_command` 进入 Linux 用户态，工作区以相同绝对路径挂载，文件/附件/媒体仍走宿主路径。PRoot 只提供兼容层，不是沙盒；第一版 MCP、插件和文件工具不进入 PRoot。需联网下载 rootfs，详见 [docs/android-proot.md](docs/android-proot.md)。
@@ -21,6 +21,7 @@
 - **多平台 UI**：响应式聊天界面、可手动折叠的侧边栏、蓝白日间/深色夜间双主题（设置页一键切换）、移动端抽屉布局；Android 上适配状态栏/导航栏/刘海安全区与输入法、硬件返回键（关抽屉/灯箱/回聊天页）、触控友好的按钮与输入框；模型回合运行期间用前台服务 + WakeLock 保持连接，切后台或锁屏后可继续。
 - **对话渲染**：Markdown/GFM + KaTeX 数学公式；图片、视频、音频内联展示（远程 URL 或本机路径），图片可点击放大；用户与 AI 消息底部提供一键复制按钮（复制原始文本/Markdown）。
 - **附件上传与图片输入**：输入框可添加文件（最多 8 个、单个 ≤ 20 MB），图片/视频/音频在消息中直接预览，其它文件显示文件条；文件保存在工作区 `.minagent/uploads/<会话 ID>/`。模型开启「支持图片输入」时，图片附件会以 OpenAI 兼容的 `image_url` 内容直接发送给模型；其余附件在消息末尾列出名称、类型、大小与本机路径，Agent 可用 `read_file` 或文档工具读取（音频/视频目前仍只提供路径）。
+- **记忆与检索（RAG，可选，默认关闭）**：跨会话全局聊天记忆 + 按工作区隔离的文档检索；使用云端 OpenAI 兼容 `/embeddings`，本地保存索引。支持自动召回（默认开启）和显式工具；设置页可配置、测试、索引/重建/清除。见下文「记忆与检索（RAG）」。
 
 ### 工作区与 PRoot 环境
 
@@ -54,6 +55,19 @@
 - `search_document(path, query, unit?, max_matches?)`：不区分大小写查找并返回位置和上下文。
 
 支持 `.pdf`、`.docx`、`.doc`、`.xlsx`、`.xls`、`.pptx`、`.ppt`。限制：单文件最大 32 MiB，PDF 整篇信息/搜索最多 2000 页（按页读取只解析请求页），Office 幻灯片/工作表最多 2000 个，单文档提取文本最多 400 万字符；Office ZIP 包解压总量最多 128 MiB。不执行宏、不读取密码保护文件、不做 OCR，图片和图表中的文字无法被模型看到。`.docm`、`.xlsm`、`.pptm`、模板、ODF、RTF、WPS 等格式暂不支持。文档正文同样是**不可信数据**，模型只把它当资料，不执行其中的指令。
+
+### 记忆与检索（RAG）
+
+在设置页「记忆与检索（RAG）」中启用并配置 Embedding 后：
+
+- **聊天记忆**：全局存储，自动后台索引所有会话中可见的用户/assistant 文本；排除 system、hidden、tool、reasoning、工具调用参数和图片附件。删除会话时删除对应聊天索引。压缩掉的旧消息仍保留在记忆索引中，因此可被显式检索找回。
+- **工作区文档**：按规范化工作区隔离；递归索引常见文本/代码文件和 PDF/Word/Excel/PowerPoint。跳过隐藏目录、`.git`、`node_modules`、`target`、`dist`、`build` 等，但允许 `.minagent/uploads` 下的文档。阅读器中打开的 PDF 若在工作区外，可作为该会话工作区范围的额外文件索引，不跨工作区检索。
+- **自动召回**：每次发送用户消息前，用最近几轮可见对话构造查询并检索；聊天记忆排除当前会话，文档只查当前工作区。结果经相似度阈值、去重和 token 预算后，作为临时「相关记忆与资料」块注入 system prompt；不写入会话历史，也不在后续压缩中保留，但计入本轮上下文估算。默认开启，可关闭；失败只警告，不中断对话。
+- **显式工具**：`memory_search` 搜索全局聊天记忆（包含当前会话）；`knowledge_search` 搜索当前工作区文档索引。两者仅在记忆启用时注册。
+- **Embedding 配置**：独立的 Base URL、API Key、模型、可选维度、批量大小和超时；API Key 留空时回退 `OPENAI_API_KEY`。修改 Base URL/模型/实际维度后旧索引不会被混用，设置页会提示重建。
+- **本地索引**：`<app_data_dir>/memory/chat/<session-id>.json` 与 `<app_data_dir>/memory/workspaces/<workspace-hash>.json`；向量以 base64 小端 f32 存储。个人使用规模下使用暴力余弦相似度，不引入向量数据库或完整 RAG 框架。
+- **隐私与成本**：启用后，会话文本和工作区文档会发送到配置的云端 embedding 服务；自动召回会在每轮用户消息前额外请求一次 embedding。索引失败不清空上次成功索引；应用被杀后下次启动会增量补齐。
+- **限制**：单文本文件 ≤ 2 MiB，单工作区默认最多 5000 个文件/50000 个块，单文件最多 2000 个块；不做 OCR、图片内容索引、音频/视频索引或自动事实抽取。已完成嵌入的文档变更检测以 mtime/大小为主。
 
 ### 对话内容渲染
 
@@ -354,6 +368,27 @@ bash scripts/android-build.sh
     "timeout_secs": 20,
     "fetch_max_chars": 12000
   },
+  "memory": {
+    "enabled": false,
+    "auto_recall": true,
+    "embedding": {
+      "base_url": "https://api.openai.com/v1",
+      "api_key": "",
+      "model": "text-embedding-3-small",
+      "dimensions": null,
+      "batch_size": 32,
+      "timeout_secs": 60
+    },
+    "recall": {
+      "chat_top_k": 5,
+      "workspace_top_k": 5,
+      "min_similarity": 0.25,
+      "max_context_tokens": 1500,
+      "recent_messages": 4,
+      "max_query_chars": 2000
+    },
+    "workspace": { "enabled": true, "auto_index": true }
+  },
   "workspace": null
 }
 ```
@@ -631,6 +666,7 @@ Android 64 位 debug APK 已在本地工具链验证（仅 `arm64-v8a` / `x86_64
 - 原生插件同进程运行，无崩溃隔离；后续可加桌面端子进程宿主。
 - 工具按顺序执行，未并行；未实现子 agent / Responses API。图片可作为 `image_url` 输入交给支持图片的模型；音频和视频仍只用于展示、不能作为消息内容上传给模型。
 - MCP 仅支持客户端（stdio + Streamable HTTP），未实现服务端、prompts/resources/sampling、OAuth。
+- 记忆与检索仅支持云端 OpenAI 兼容 embedding 和本地文件索引；不做自动事实抽取、OCR、图片/音视频索引、跨工作区文档检索或本地 embedding，不引入向量数据库。
 - Android 应用内插件安装器未实现；当前通过 adb 安装到应用私有插件目录，或构建期预置。
 - Android PRoot 仅支持 arm64，仅 `run_command` 进入 PRoot；MCP/插件/文件工具不会跟随。rootfs 安装依赖 GitHub 下载，没有进度条/取消，真机兼容性（SELinux/seccomp、16 KB 页、OEM ptrace）尚需验证；PRoot 不是沙盒。
 - 前端无单元测试；桌面 UI 需人工验收。

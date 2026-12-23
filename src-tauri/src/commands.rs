@@ -14,6 +14,7 @@ use minagent_core::agent::{Agent, RunOutcome, TurnInput, TurnSink};
 use minagent_core::attachment::{Attachment, MAX_ATTACHMENTS_PER_MESSAGE, MAX_ATTACHMENT_BYTES};
 use minagent_core::config::{validate_mcp_server, Config, McpServerConfig, WebConfig};
 use minagent_core::llm::openai::OpenAiClient;
+use minagent_core::memory::{MemoryConfig, MemoryRuntime, MemoryStatus};
 use minagent_core::model::{model_change_notice, ModelSelection, ReasoningEffort};
 use minagent_core::runtime::SessionRuntime;
 use minagent_core::session::{ReaderDocument, Session, SessionEnvironment, SessionView};
@@ -62,6 +63,7 @@ impl From<CoreError> for ApiError {
             CoreError::Tool(_) => "tool",
             CoreError::Context(_) => "context",
             CoreError::Media(_) => "media",
+            CoreError::Memory(_) => "memory",
             _ => "core",
         };
         Self::new(code, error.to_string())
@@ -310,6 +312,7 @@ fn make_agent(
     skills: &SkillStore,
     tools: Vec<Arc<dyn Tool>>,
     runtime: Option<Arc<dyn SessionRuntime>>,
+    memory: Arc<MemoryRuntime>,
 ) -> ApiResult<Agent> {
     let client = OpenAiClient::new(&model.base_url)?.with_api_key(model.api_key.clone());
     let mut agent = Agent::new(
@@ -318,7 +321,8 @@ fn make_agent(
         Arc::new(client),
         ToolRegistry::new(tools),
         skills.enabled(),
-    );
+    )
+    .with_memory(memory);
     if let Some(runtime) = runtime {
         agent = agent.with_runtime(runtime);
     }
@@ -330,10 +334,15 @@ fn combined_tools(
     skills: &SkillStore,
     plugins: &PluginManager,
     mcp: &McpManager,
+    memory: &Arc<MemoryRuntime>,
 ) -> Vec<Arc<dyn Tool>> {
     let mut tools = ToolRegistry::default_tools(config, &skills.enabled());
     tools.extend(plugins.tools());
     tools.extend(mcp.tools());
+    tools.extend(minagent_core::memory::memory_tools(
+        memory.clone(),
+        &config.memory,
+    ));
     tools
 }
 
@@ -342,6 +351,7 @@ fn view_for(
     skills: &SkillStore,
     plugins: &PluginManager,
     mcp: &McpManager,
+    memory: &Arc<MemoryRuntime>,
     session: &Session,
 ) -> ApiResult<SessionView> {
     let model_view = config.model_view(session.model_selection.as_ref());
@@ -351,8 +361,8 @@ fn view_for(
     let Ok(model) = config.resolve_model(selection) else {
         return Ok(session.view(None, model_view));
     };
-    let tools = combined_tools(config, skills, plugins, mcp);
-    let agent = make_agent(config.clone(), model, skills, tools, None)?;
+    let tools = combined_tools(config, skills, plugins, mcp, memory);
+    let agent = make_agent(config.clone(), model, skills, tools, None, memory.clone())?;
     Ok(agent.session_view(session))
 }
 
@@ -397,6 +407,7 @@ struct PreparedRun {
     skills: SkillStore,
     tools: Vec<Arc<dyn Tool>>,
     runtime: Arc<dyn SessionRuntime>,
+    memory: Arc<MemoryRuntime>,
 }
 
 fn prepare_run(app: &AppHandle, session: &Session) -> ApiResult<PreparedRun> {
@@ -410,7 +421,8 @@ fn prepare_run(app: &AppHandle, session: &Session) -> ApiResult<PreparedRun> {
     };
     let model = config.validate_for_request(selection)?;
     let skills = build_skills(&state.paths, &config, &state.plugins)?;
-    let tools = combined_tools(&config, &skills, &state.plugins, &state.mcp);
+    let memory = state.memory.clone();
+    let tools = combined_tools(&config, &skills, &state.plugins, &state.mcp, &memory);
     let runtime: Arc<dyn SessionRuntime> = state.proot.clone();
     Ok(PreparedRun {
         config,
@@ -419,6 +431,7 @@ fn prepare_run(app: &AppHandle, session: &Session) -> ApiResult<PreparedRun> {
         skills,
         tools,
         runtime,
+        memory,
     })
 }
 
@@ -437,8 +450,9 @@ async fn execute_run(
         skills,
         tools,
         runtime,
+        memory,
     } = prepare_run(app, &session)?;
-    let agent = make_agent(config, model, &skills, tools, Some(runtime))?;
+    let agent = make_agent(config, model, &skills, tools, Some(runtime), memory)?;
     let mut sink = {
         let app_emit = app.clone();
         let save_sessions = sessions.clone();
@@ -481,6 +495,15 @@ fn spawn_run(
     tauri::async_runtime::spawn(async move {
         let cancel = slot.cancel.clone();
         let result = execute_run(&app, session_id, input, cancel).await;
+        {
+            let state = app.state::<AppState>();
+            let config = config_of(&state);
+            if config.memory.enabled {
+                state
+                    .memory_indexer
+                    .enqueue_session(session_id, config.memory.clone());
+            }
+        }
         // 先释放运行租约，再通知前端结束，避免紧接着发送新消息时命中 busy。
         drop(slot);
         let (ok, canceled, error) = match result {
@@ -528,8 +551,10 @@ pub fn default_system_prompt(state: State<'_, AppState>) -> ApiResult<String> {
 
 #[tauri::command]
 pub fn save_config(state: State<'_, AppState>, mut config: Config) -> ApiResult<Config> {
+    let old_memory = state.config.read().ok().map(|current| current.memory.clone());
     config.normalize();
     config.validate_web().map_err(ApiError::from)?;
+    config.validate_memory().map_err(ApiError::from)?;
     config.validate().map_err(ApiError::from)?;
     if let Some(workspace) = config.workspace.clone() {
         config.workspace = Some(validate_workspace_path(
@@ -541,6 +566,18 @@ pub fn save_config(state: State<'_, AppState>, mut config: Config) -> ApiResult<
     config.save(&state.paths.config_file)?;
     if let Ok(mut current) = state.config.write() {
         *current = config.clone();
+    }
+    state.memory_indexer.set_enabled(config.memory.enabled);
+    let endpoint_compatible = old_memory
+        .as_ref()
+        .map(|old| !old.enabled || old.same_embedding_endpoint(&config.memory))
+        .unwrap_or(true);
+    if config.memory.enabled && endpoint_compatible {
+        state.memory_indexer.enqueue_startup(
+            &state.sessions,
+            &config.memory,
+            Path::new(&workspace_for(&config, &state.paths)),
+        );
     }
     Ok(config)
 }
@@ -579,6 +616,142 @@ pub async fn test_web_search(mut config: WebConfig, query: String) -> ApiResult<
     minagent_core::tools::web::execute_search(&config, &query, count)
         .await
         .map_err(|error| ApiError::new("web_search", error))
+}
+
+#[tauri::command]
+pub fn get_memory_status(state: State<'_, AppState>) -> ApiResult<MemoryStatus> {
+    let config = config_of(&state);
+    Ok(state.memory_indexer.status(&state.memory, &config.memory))
+}
+
+#[tauri::command]
+pub async fn test_memory_embedding(mut config: MemoryConfig) -> ApiResult<usize> {
+    config.normalize();
+    let client = minagent_core::memory::embed::EmbeddingClient::new(&config.embedding)
+        .map_err(ApiError::from)?;
+    let vectors = client
+        .embed(&["MinAgent embedding test".to_string()])
+        .await
+        .map_err(ApiError::from)?;
+    let dimension = vectors.first().map(Vec::len).unwrap_or(0);
+    if dimension == 0 {
+        return Err(ApiError::new("memory", "embedding 返回了空向量"));
+    }
+    Ok(dimension)
+}
+
+#[tauri::command]
+pub fn index_memory_workspace(
+    state: State<'_, AppState>,
+    workspace: Option<String>,
+) -> ApiResult<()> {
+    let config = config_of(&state);
+    if !config.memory.enabled || !config.memory.workspace.enabled {
+        return Err(ApiError::new("memory", "记忆与检索或工作区索引未启用"));
+    }
+    let workspace = resolve_workspace(&state, workspace.as_deref(), true)?;
+    state.memory_indexer.enqueue_workspace(
+        PathBuf::from(workspace),
+        config.memory.clone(),
+        Vec::new(),
+    );
+    Ok(())
+}
+
+#[tauri::command]
+pub fn rebuild_memory_index(
+    state: State<'_, AppState>,
+    scope: String,
+    workspace: Option<String>,
+) -> ApiResult<()> {
+    let config = config_of(&state);
+    if !config.memory.enabled {
+        return Err(ApiError::new("memory", "记忆与检索未启用"));
+    }
+    let default_workspace = workspace_for(&config, &state.paths);
+    match scope.as_str() {
+        "chat" => {
+            state.memory.clear_chat().map_err(ApiError::from)?;
+            state
+                .memory_indexer
+                .enqueue_all_sessions(&state.sessions, &config.memory);
+        }
+        "workspace" => {
+            if let Some(workspace) = workspace {
+                let workspace = resolve_workspace(&state, Some(&workspace), false)?;
+                state
+                    .memory
+                    .clear_workspace(&workspace)
+                    .map_err(ApiError::from)?;
+                state.memory_indexer.enqueue_workspace(
+                    PathBuf::from(workspace),
+                    config.memory.clone(),
+                    Vec::new(),
+                );
+            } else {
+                state
+                    .memory
+                    .clear_all_workspaces()
+                    .map_err(ApiError::from)?;
+                state.memory_indexer.enqueue_all_workspaces(
+                    &state.sessions,
+                    &config.memory,
+                    Path::new(&default_workspace),
+                );
+            }
+        }
+        "all" => {
+            state.memory.clear_chat().map_err(ApiError::from)?;
+            state
+                .memory
+                .clear_all_workspaces()
+                .map_err(ApiError::from)?;
+            state
+                .memory_indexer
+                .enqueue_all_sessions(&state.sessions, &config.memory);
+            state.memory_indexer.enqueue_all_workspaces(
+                &state.sessions,
+                &config.memory,
+                Path::new(&default_workspace),
+            );
+        }
+        _ => return Err(ApiError::new("bad_request", "未知的记忆索引范围")),
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn clear_memory_index(
+    state: State<'_, AppState>,
+    scope: String,
+    workspace: Option<String>,
+) -> ApiResult<()> {
+    match scope.as_str() {
+        "chat" => state.memory.clear_chat().map_err(ApiError::from)?,
+        "workspace" => {
+            if let Some(workspace) = workspace {
+                let workspace = resolve_workspace(&state, Some(&workspace), false)?;
+                state
+                    .memory
+                    .clear_workspace(&workspace)
+                    .map_err(ApiError::from)?;
+            } else {
+                state
+                    .memory
+                    .clear_all_workspaces()
+                    .map_err(ApiError::from)?;
+            }
+        }
+        "all" => {
+            state.memory.clear_chat().map_err(ApiError::from)?;
+            state
+                .memory
+                .clear_all_workspaces()
+                .map_err(ApiError::from)?;
+        }
+        _ => return Err(ApiError::new("bad_request", "未知的记忆索引范围")),
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -740,7 +913,24 @@ pub fn get_session(state: State<'_, AppState>, session_id: String) -> ApiResult<
     let config = config_of(&state);
     let skills = build_skills(&state.paths, &config, &state.plugins)?;
     let session = state.sessions.load(id)?;
-    view_for(&config, &skills, &state.plugins, &state.mcp, &session)
+    if config.memory.enabled
+        && config.memory.workspace.enabled
+        && config.memory.workspace.auto_index
+    {
+        state.memory_indexer.enqueue_workspace(
+            PathBuf::from(&session.workspace),
+            config.memory.clone(),
+            Vec::new(),
+        );
+    }
+    view_for(
+        &config,
+        &skills,
+        &state.plugins,
+        &state.mcp,
+        &state.memory,
+        &session,
+    )
 }
 
 #[tauri::command]
@@ -765,8 +955,25 @@ pub fn new_session(
         }
     }
     state.sessions.save(&session)?;
+    if config.memory.enabled
+        && config.memory.workspace.enabled
+        && config.memory.workspace.auto_index
+    {
+        state.memory_indexer.enqueue_workspace(
+            PathBuf::from(&session.workspace),
+            config.memory.clone(),
+            Vec::new(),
+        );
+    }
     let skills = build_skills(&state.paths, &config, &state.plugins)?;
-    view_for(&config, &skills, &state.plugins, &state.mcp, &session)
+    view_for(
+        &config,
+        &skills,
+        &state.plugins,
+        &state.mcp,
+        &state.memory,
+        &session,
+    )
 }
 
 #[tauri::command]
@@ -800,13 +1007,37 @@ pub fn update_session_setup(
     state.sessions.save(&session)?;
     drop(runs);
     let config = config_of(&state);
+    if config.memory.enabled
+        && config.memory.workspace.enabled
+        && config.memory.workspace.auto_index
+    {
+        state.memory_indexer.enqueue_workspace(
+            PathBuf::from(&session.workspace),
+            config.memory.clone(),
+            Vec::new(),
+        );
+    }
     let skills = build_skills(&state.paths, &config, &state.plugins)?;
-    view_for(&config, &skills, &state.plugins, &state.mcp, &session)
+    view_for(
+        &config,
+        &skills,
+        &state.plugins,
+        &state.mcp,
+        &state.memory,
+        &session,
+    )
 }
 
 fn view_session(state: &AppState, config: &Config, session: &Session) -> ApiResult<SessionView> {
     let skills = build_skills(&state.paths, config, &state.plugins)?;
-    view_for(config, &skills, &state.plugins, &state.mcp, session)
+    view_for(
+        config,
+        &skills,
+        &state.plugins,
+        &state.mcp,
+        &state.memory,
+        session,
+    )
 }
 
 #[tauri::command]
@@ -894,7 +1125,9 @@ pub fn rename_session(
         title.chars().take(80).collect()
     };
     session.touch();
-    state.sessions.save(&session).map_err(ApiError::from)
+    state.sessions.save(&session).map_err(ApiError::from)?;
+    let _ = state.memory.update_session_title(id, &session.title);
+    Ok(())
 }
 
 #[tauri::command]
@@ -904,7 +1137,9 @@ pub fn delete_session(state: State<'_, AppState>, session_id: String) -> ApiResu
         .runs
         .lock_idle(id)
         .map_err(|_| ApiError::busy(id))?;
-    state.sessions.delete(id).map_err(ApiError::from)
+    state.sessions.delete(id).map_err(ApiError::from)?;
+    let _ = state.memory.delete_session(id);
+    Ok(())
 }
 
 #[tauri::command]
@@ -992,6 +1227,32 @@ pub async fn send_message(
     {
         let state = app.state::<AppState>();
         validate_session_model(&state, id)?;
+    }
+    {
+        let state = app.state::<AppState>();
+        let config = config_of(&state);
+        if config.memory.enabled {
+            if let Ok(session) = state.sessions.load(id) {
+                let workspace = PathBuf::from(&session.workspace);
+                if config.memory.workspace.enabled && config.memory.workspace.auto_index {
+                    state.memory_indexer.enqueue_workspace(
+                        workspace.clone(),
+                        config.memory.clone(),
+                        Vec::new(),
+                    );
+                }
+                if let Some(path) = reader_document
+                    .as_ref()
+                    .and_then(|document| document.path.as_deref())
+                    .map(PathBuf::from)
+                    .filter(|path| path.is_file())
+                {
+                    state
+                        .memory_indexer
+                        .enqueue_file(workspace, path, config.memory.clone());
+                }
+            }
+        }
     }
     let mut input = TurnInput::message_with_attachments(text, attachments);
     if let Some(document) = reader_document {

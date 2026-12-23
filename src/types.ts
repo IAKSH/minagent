@@ -193,6 +193,70 @@ export interface WebConfig {
   fetch_max_chars: number;
 }
 
+export interface MemoryEmbeddingConfig {
+  base_url: string;
+  api_key: string;
+  model: string;
+  dimensions: number | null;
+  batch_size: number;
+  timeout_secs: number;
+}
+
+export interface MemoryRecallConfig {
+  chat_top_k: number;
+  workspace_top_k: number;
+  min_similarity: number;
+  max_context_tokens: number;
+  recent_messages: number;
+  max_query_chars: number;
+}
+
+export interface MemoryWorkspaceConfig {
+  enabled: boolean;
+  auto_index: boolean;
+}
+
+export interface MemoryConfig {
+  enabled: boolean;
+  auto_recall: boolean;
+  embedding: MemoryEmbeddingConfig;
+  recall: MemoryRecallConfig;
+  workspace: MemoryWorkspaceConfig;
+}
+
+export interface MemoryJobStatus {
+  kind: string;
+  target: string;
+  processed: number;
+  total: number | null;
+  state: string;
+}
+
+export interface WorkspaceMemoryStatus {
+  path: string;
+  files: number;
+  chunks: number;
+  updated_at: string | null;
+}
+
+export interface MemoryStatus {
+  enabled: boolean;
+  auto_recall: boolean;
+  workspace_enabled: boolean;
+  embedding_configured: boolean;
+  embedding_model: string;
+  embedding_dimensions: number | null;
+  needs_rebuild: boolean;
+  chat_sessions: number;
+  chat_messages: number;
+  chat_chunks: number;
+  workspaces: WorkspaceMemoryStatus[];
+  active_job: MemoryJobStatus | null;
+  last_error: string | null;
+}
+
+export type MemoryIndexScope = "chat" | "workspace" | "all";
+
 export interface Config {
   version: number;
   providers: ProviderConfig[];
@@ -203,6 +267,7 @@ export interface Config {
   skills_disabled: string[];
   plugins_disabled: string[];
   web: WebConfig;
+  memory: MemoryConfig;
   workspace: string | null;
 }
 
@@ -407,7 +472,8 @@ export type AgentEvent =
       server_id: string;
       status: McpStatus;
       error?: string | null;
-    };
+    }
+  | { type: "memory_status_changed"; status: MemoryStatus };
 
 export type View =
   | { kind: "reader" }

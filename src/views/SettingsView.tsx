@@ -4,6 +4,7 @@ import Icon from "../components/Icon";
 import SlotItems from "../components/SlotItems";
 import { api, errorMessage } from "../lib/ipc";
 import type { AgentController } from "../lib/useAgent";
+import { useMemory } from "../lib/useMemory";
 import { pickDirectory } from "../lib/pickDirectory";
 import type { ProotController } from "../lib/useProot";
 import type { PluginsController } from "../lib/usePlugins";
@@ -88,6 +89,12 @@ export default function SettingsView({
   const [webTestResult, setWebTestResult] = useState("");
   const [webTestError, setWebTestError] = useState<string | null>(null);
   const [testingWeb, setTestingWeb] = useState(false);
+  const memory = useMemory();
+  const [memoryTestResult, setMemoryTestResult] = useState("");
+  const [memoryTestError, setMemoryTestError] = useState<string | null>(null);
+  const [memoryActionError, setMemoryActionError] = useState<string | null>(null);
+  const [testingMemory, setTestingMemory] = useState(false);
+  const [memoryWorkspace, setMemoryWorkspace] = useState("");
   const [removeCandidate, setRemoveCandidate] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -97,6 +104,14 @@ export default function SettingsView({
     setDraft(clone(agent.config));
     setExtraBodies(collectExtraBodies(agent.config));
   }, [agent.config]);
+
+  useEffect(() => {
+    if (!draft) return;
+    setMemoryWorkspace(
+      (previous) => previous || draft.workspace || agent.appInfo?.workspace || "",
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft?.workspace, agent.appInfo?.workspace]);
 
   useEffect(() => {
     let cancelled = false;
@@ -160,6 +175,7 @@ export default function SettingsView({
     setMessage(null);
     try {
       await agent.saveConfig(next);
+      await memory.refresh().catch(() => undefined);
       setMessage("配置已保存");
       plugins.notify("配置已保存");
     } catch (err) {
@@ -181,6 +197,35 @@ export default function SettingsView({
     } finally {
       setTestingWeb(false);
     }
+  };
+
+  const testMemoryEmbedding = async () => {
+    if (!draft) return;
+    setTestingMemory(true);
+    setMemoryTestError(null);
+    try {
+      const dimension = await memory.test(draft.memory);
+      setMemoryTestResult(`成功，向量维度：${dimension}`);
+    } catch (err) {
+      setMemoryTestResult("");
+      setMemoryTestError(errorMessage(err));
+    } finally {
+      setTestingMemory(false);
+    }
+  };
+
+  const runMemoryAction = (task: () => Promise<void>) => {
+    setMemoryActionError(null);
+    task().catch((err) => setMemoryActionError(errorMessage(err)));
+  };
+
+  const memoryWorkspacePath = () => {
+    const path = memoryWorkspace.trim() || draft?.workspace || info?.workspace || "";
+    if (!path) {
+      setMemoryActionError("请先选择要索引的工作区");
+      return null;
+    }
+    return path;
   };
 
   const chooseDefaultWorkspace = async () => {
@@ -926,6 +971,343 @@ export default function SettingsView({
               Bing 中国走网页检索而非官方 API，可能受地区、反爬或页面改版影响；SearXNG
               需在 settings.yml 的 search.formats 中启用 json。搜索与抓取的网页内容会作为不可信数据交给模型，回答需附来源。
             </div>
+          </section>
+
+          <section className="settings-section">
+            <h3>记忆与检索（RAG）</h3>
+            <label className="checkbox-line">
+              <input
+                type="checkbox"
+                checked={draft.memory.enabled}
+                onChange={(event) =>
+                  patch((next) => {
+                    next.memory.enabled = event.target.checked;
+                  })
+                }
+              />
+              <span>启用记忆与检索（全局聊天记忆 + 当前工作区文档）</span>
+            </label>
+            <p className="hint">
+              启用后，会话中可见的用户/assistant 消息和工作区内的文本、代码、PDF/Office
+              文档会被发送到下方配置的云端 embedding 服务，并在本地保存向量索引。聊天记忆跨会话共享；文档检索按工作区隔离。关闭后不会自动召回，也不会注册检索工具。
+            </p>
+            <div className="form-row">
+              <label className="form-field grow">
+                <span>Embedding Base URL</span>
+                <input
+                  value={draft.memory.embedding.base_url}
+                  placeholder="https://api.openai.com/v1"
+                  onChange={(event) =>
+                    patch((next) => {
+                      next.memory.embedding.base_url = event.target.value;
+                    })
+                  }
+                />
+              </label>
+              <label className="form-field">
+                <span>Embedding API Key</span>
+                <input
+                  type="password"
+                  value={draft.memory.embedding.api_key}
+                  placeholder="留空回退 OPENAI_API_KEY"
+                  onChange={(event) =>
+                    patch((next) => {
+                      next.memory.embedding.api_key = event.target.value;
+                    })
+                  }
+                />
+              </label>
+              <label className="form-field">
+                <span>Embedding 模型</span>
+                <input
+                  value={draft.memory.embedding.model}
+                  placeholder="text-embedding-3-small"
+                  onChange={(event) =>
+                    patch((next) => {
+                      next.memory.embedding.model = event.target.value;
+                    })
+                  }
+                />
+              </label>
+            </div>
+            <div className="form-row">
+              <label className="form-field">
+                <span>向量维度（可选）</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={8192}
+                  value={draft.memory.embedding.dimensions ?? ""}
+                  placeholder="由模型决定"
+                  onChange={(event) =>
+                    patch((next) => {
+                      next.memory.embedding.dimensions = event.target.value
+                        ? Number(event.target.value)
+                        : null;
+                    })
+                  }
+                />
+              </label>
+              <label className="form-field">
+                <span>批量大小</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={128}
+                  value={draft.memory.embedding.batch_size}
+                  onChange={(event) =>
+                    patch((next) => {
+                      next.memory.embedding.batch_size = Number(event.target.value);
+                    })
+                  }
+                />
+              </label>
+              <label className="form-field">
+                <span>Embedding 超时（秒）</span>
+                <input
+                  type="number"
+                  min={5}
+                  max={300}
+                  value={draft.memory.embedding.timeout_secs}
+                  onChange={(event) =>
+                    patch((next) => {
+                      next.memory.embedding.timeout_secs = Number(event.target.value);
+                    })
+                  }
+                />
+              </label>
+            </div>
+            <div className="form-row">
+              <label className="checkbox-line">
+                <input
+                  type="checkbox"
+                  checked={draft.memory.auto_recall}
+                  onChange={(event) =>
+                    patch((next) => {
+                      next.memory.auto_recall = event.target.checked;
+                    })
+                  }
+                />
+                <span>自动召回（发送消息前自动检索并注入）</span>
+              </label>
+              <label className="checkbox-line">
+                <input
+                  type="checkbox"
+                  checked={draft.memory.workspace.enabled}
+                  onChange={(event) =>
+                    patch((next) => {
+                      next.memory.workspace.enabled = event.target.checked;
+                    })
+                  }
+                />
+                <span>索引工作区文档</span>
+              </label>
+              <label className="checkbox-line">
+                <input
+                  type="checkbox"
+                  checked={draft.memory.workspace.auto_index}
+                  onChange={(event) =>
+                    patch((next) => {
+                      next.memory.workspace.auto_index = event.target.checked;
+                    })
+                  }
+                />
+                <span>自动后台增量索引</span>
+              </label>
+            </div>
+            <details>
+              <summary>高级检索设置</summary>
+              <div className="form-row">
+                <label className="form-field">
+                  <span>聊天记忆 top-k</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={20}
+                    value={draft.memory.recall.chat_top_k}
+                    onChange={(event) =>
+                      patch((next) => {
+                        next.memory.recall.chat_top_k = Number(event.target.value);
+                      })
+                    }
+                  />
+                </label>
+                <label className="form-field">
+                  <span>工作区文档 top-k</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={20}
+                    value={draft.memory.recall.workspace_top_k}
+                    onChange={(event) =>
+                      patch((next) => {
+                        next.memory.recall.workspace_top_k = Number(event.target.value);
+                      })
+                    }
+                  />
+                </label>
+                <label className="form-field">
+                  <span>最低相似度</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={draft.memory.recall.min_similarity}
+                    onChange={(event) =>
+                      patch((next) => {
+                        next.memory.recall.min_similarity = Number(event.target.value);
+                      })
+                    }
+                  />
+                </label>
+                <label className="form-field">
+                  <span>召回 token 上限</span>
+                  <input
+                    type="number"
+                    min={128}
+                    max={8192}
+                    step={128}
+                    value={draft.memory.recall.max_context_tokens}
+                    onChange={(event) =>
+                      patch((next) => {
+                        next.memory.recall.max_context_tokens = Number(event.target.value);
+                      })
+                    }
+                  />
+                </label>
+              </div>
+            </details>
+            <div className="form-row">
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  testMemoryEmbedding().catch(() => undefined);
+                }}
+                disabled={testingMemory}
+              >
+                {testingMemory ? "测试中…" : "测试 Embedding"}
+              </button>
+              {memoryTestResult ? <span className="hint">{memoryTestResult}</span> : null}
+            </div>
+            {memoryTestError ? <div className="inline-error">{memoryTestError}</div> : null}
+            <div className="form-row">
+              <label className="form-field grow">
+                <span>索引工作区</span>
+                <div className="input-with-button">
+                  <input
+                    value={memoryWorkspace}
+                    placeholder={info?.workspace ?? ""}
+                    onChange={(event) => setMemoryWorkspace(event.target.value)}
+                  />
+                  {info?.platform !== "android" ? (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => {
+                        pickDirectory(memoryWorkspace || draft.workspace || info?.workspace)
+                          .then((picked) => {
+                            if (picked) setMemoryWorkspace(picked);
+                          })
+                          .catch(() => undefined);
+                      }}
+                    >
+                      选择目录
+                    </button>
+                  ) : null}
+                </div>
+              </label>
+            </div>
+            <div className="form-row">
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={memory.busy}
+                onClick={() => {
+                  const workspace = memoryWorkspacePath();
+                  if (workspace) runMemoryAction(() => memory.indexWorkspace(workspace));
+                }}
+              >
+                索引此工作区
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={memory.busy}
+                onClick={() => {
+                  const workspace = memoryWorkspacePath();
+                  if (workspace) {
+                    runMemoryAction(() => memory.rebuild("workspace", workspace));
+                  }
+                }}
+              >
+                重建此工作区
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={memory.busy}
+                onClick={() => {
+                  if (!window.confirm("确定清除此工作区的文档索引？")) return;
+                  const workspace = memoryWorkspacePath();
+                  if (workspace) {
+                    runMemoryAction(() => memory.clear("workspace", workspace));
+                  }
+                }}
+              >
+                清除此工作区索引
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={memory.busy}
+                onClick={() => runMemoryAction(() => memory.rebuild("chat"))}
+              >
+                重建聊天记忆
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={memory.busy}
+                onClick={() => {
+                  if (!window.confirm("确定清除全部聊天记忆索引？")) return;
+                  runMemoryAction(() => memory.clear("chat"));
+                }}
+              >
+                清除聊天记忆
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={memory.busy}
+                onClick={() => runMemoryAction(() => memory.rebuild("all"))}
+              >
+                重建全部索引
+              </button>
+            </div>
+            <p className="hint">
+              索引操作使用已保存的配置；修改上方配置后请先点击保存。重建聊天记忆会丢失已被会话压缩掉的旧消息索引。
+            </p>
+            {memoryActionError ? <div className="inline-error">{memoryActionError}</div> : null}
+            {memory.status ? (
+              <div className="hint">
+                聊天记忆：{memory.status.chat_sessions} 个会话 /{" "}
+                {memory.status.chat_messages} 条消息 / {memory.status.chat_chunks} 个片段；
+                工作区索引：{memory.status.workspaces.length} 个。
+                {memory.status.active_job
+                  ? ` 正在处理：${memory.status.active_job.kind} ${memory.status.active_job.target}`
+                  : ""}
+              </div>
+            ) : null}
+            {memory.status?.needs_rebuild ? (
+              <div className="inline-warning">
+                当前 Embedding 配置与已有索引不一致，请重建索引后再使用检索。
+              </div>
+            ) : null}
+            {memory.status?.last_error ? (
+              <div className="inline-error">{memory.status.last_error}</div>
+            ) : null}
           </section>
 
           <section className="settings-section">

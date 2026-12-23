@@ -1,6 +1,7 @@
 mod commands;
 mod events;
 mod mcp_manager;
+mod memory_indexer;
 mod paths;
 mod plugin_manager;
 mod state;
@@ -10,9 +11,11 @@ use std::sync::{Arc, RwLock};
 use tauri::Manager;
 
 use minagent_core::{Config, SessionStore};
+use minagent_core::memory::MemoryRuntime;
 use minagent_proot::ProotRuntime;
 
 use crate::mcp_manager::McpManager;
+use crate::memory_indexer::MemoryIndexer;
 use crate::paths::Paths;
 use crate::plugin_manager::PluginManager;
 use crate::state::AppState;
@@ -44,6 +47,17 @@ pub fn run() {
             let plugins = Arc::new(PluginManager::new(handle.clone(), paths.clone(), &config));
             let mcp = Arc::new(McpManager::new(handle.clone()));
             let proot = Arc::new(ProotRuntime::new(paths.data_dir.join("proot")));
+            let memory = Arc::new(MemoryRuntime::new(paths.data_dir.join("memory")));
+            let memory_indexer = MemoryIndexer::spawn(
+                handle.clone(),
+                sessions.clone(),
+                memory.clone(),
+                config.memory.enabled,
+            );
+            let startup_sessions = sessions.clone();
+            let startup_memory_config = config.memory.clone();
+            let startup_workspace = paths.workspace.clone();
+            let indexer_for_state = memory_indexer.clone();
             let mcp_configs = config.mcp_servers.clone();
             app.manage(AppState {
                 paths,
@@ -55,7 +69,14 @@ pub fn run() {
                 mcp: mcp.clone(),
                 proot,
                 runs: Default::default(),
+                memory,
+                memory_indexer: indexer_for_state,
             });
+            memory_indexer.enqueue_startup(
+                &startup_sessions,
+                &startup_memory_config,
+                &startup_workspace,
+            );
             tauri::async_runtime::spawn(async move {
                 plugins.load_all().await;
             });
@@ -70,6 +91,11 @@ pub fn run() {
             commands::save_config,
             commands::list_provider_models,
             commands::test_web_search,
+            commands::get_memory_status,
+            commands::test_memory_embedding,
+            commands::index_memory_workspace,
+            commands::rebuild_memory_index,
+            commands::clear_memory_index,
             commands::app_info,
             commands::resolve_media_path,
             commands::list_sessions,

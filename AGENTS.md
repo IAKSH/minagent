@@ -14,6 +14,7 @@
 - 文档阅读：`document_info` / `read_document` / `search_document` 直接读取 PDF、Word、Excel、PowerPoint 文本
 - 联网工具：`web_search`（必应中国网页检索 / 自建 SearXNG）与 `web_fetch`（网页正文提取）可选启用
 - 上下文 token 估算、阈值自动压缩（LLM 摘要）、精确 usage 统计
+- 记忆与检索（RAG）：全局聊天记忆、按工作区隔离的文档索引、云端 embedding、自动召回与显式检索工具
 - 思维链（`reasoning_content` / `reasoning` / `<thinking>` 标签）展示
 - 对话渲染：Markdown/GFM + KaTeX 公式，图片/视频/音频内联展示（本机路径经 loopback 媒体服务）
 - 附件上传：输入框选文件/粘贴文件，保存到工作区 `.minagent/uploads/<会话 ID>/`；图片在模型开启 `supports_images` 时作为 `image_url` 输入，其余附件把路径告诉模型
@@ -38,7 +39,8 @@
 ```
 crates/
   agent-core/     纯 Rust 核心：LLM 客户端/SSE、Agent 循环、工具、上下文、思维链、Skills、
-                  会话/存储、媒体路径解析与 loopback 媒体服务（media.rs / media_server.rs）
+                  会话/存储、媒体路径解析与 loopback 媒体服务（media.rs / media_server.rs）、
+                  记忆与检索（memory/）
   docs/           纯 Rust 文档文本提取（PDF/Word/Excel/PowerPoint），供文档工具复用
   plugin-abi/     C ABI v1 结构、UI JSON 类型与校验、include/minagent_plugin.h
   plugin-sdk/     写 Rust 原生插件用的 SDK（export! 宏、Host 回调、缓冲协议）
@@ -46,9 +48,10 @@ crates/
   mcp/            MCP 客户端：stdio / Streamable HTTP、握手、tools/list、tools/call
   proot-runtime/  Android PRoot：rootfs 下载/校验/解压、环境目录、会话级 shell 启动器
 src-tauri/
-  src/commands.rs        Tauri 命令（会话/配置/Skills/插件/MCP）
+  src/commands.rs        Tauri 命令（会话/配置/Skills/插件/MCP/记忆）
   src/plugin_manager.rs  插件生命周期、工具/UI 状态、崩溃哨兵、工具名分配
   src/mcp_manager.rs     MCP 连接、状态、工具并入
+  src/memory_indexer.rs  记忆后台索引队列与状态事件
   src/state.rs, src/paths.rs, src/events.rs, src/lib.rs
 src/
   lib/ipc.ts      invoke/listen 封装
@@ -79,7 +82,8 @@ React --invoke--> Tauri commands --> agent-core / plugin-host / mcp
 Windows `%APPDATA%\dev.minagent.app\`，Android 应用私有目录）。
 
 主要字段：`providers`（连接信息及逐模型参数）、`default_model`、`context`、`agent`、`ui`、
-`skills_disabled`、`plugins_disabled`、`mcp_servers`、`web`、`workspace`（默认工作区）。
+`skills_disabled`、`plugins_disabled`、`mcp_servers`、`web`、`memory`（记忆/检索与 embedding 配置）、
+`workspace`（默认工作区）。
 旧版顶层 `provider` 和 `context.context_window` 只在读取 v1 文件时迁移，不再写回。
 
 会话：`<app_data_dir>/sessions/<uuid>.json`，含 `workspace`（创建时快照）与
@@ -261,6 +265,42 @@ node scripts/version.mjs               # 输出 tag（去前导 v）或 <base>-<
   `hidden` 的续写提示 user 消息（仅发给模型、ChatView 不渲染），避免重跑整轮。
 - 任何新用户消息进入 `run_turn` 前也会调用 `drop_incomplete_tail`，防止进程在工具执行
   中途被杀后把缺少 tool 结果的历史发给模型。
+
+### 记忆与检索（RAG）
+
+- 实现位于 `crates/agent-core/src/memory/`：`config.rs`（`Config.memory` 下的配置）、
+  `chunk.rs`（字符窗口分块）、`embed.rs`（OpenAI 兼容 `/embeddings` 客户端）、
+  `store.rs`（本地 JSON 索引、base64 f32 向量、余弦相似度）、`ingest.rs`（会话/工作区提取）、
+  `runtime.rs`（`MemoryRuntime` 索引/检索/状态/清理）、`recall.rs`（`MemoryRecall` 与提示格式化）、
+  `tools.rs`（`memory_search` / `knowledge_search`）。
+- 聊天记忆是**全局**的，索引所有可见的 user/assistant 文本；排除 system、hidden、tool、reasoning、
+  工具参数与图片附件。会话删除时删除对应聊天索引；压缩删除的旧消息不从索引删除。
+  工作区文档按规范化工作区**隔离**，扫描文本/代码 + PDF/Office，允许 `.minagent/uploads`，
+  跳过隐藏目录、`.git`、`node_modules`、`target`、`dist`、`build`。阅读器打开的 PDF 可作为该会话
+  工作区范围的额外文件索引（即使在工作区外），不跨工作区。
+- 本地索引在 `<app_data_dir>/memory/chat/<session-id>.json` 和
+  `workspaces/<sha256(workspace)>.json`；原子写、损坏文件按空索引处理。每个索引记录
+  `EmbeddingSpec { base_url, model, dimensions }`；配置身份或查询维度不一致时
+  `MemoryStatus.needs_rebuild = true`，不混用向量。个人规模使用暴力余弦相似度，**不引入向量数据库**
+  或完整 RAG 框架（RAGFlow/Dify/Rig/Swiftide 等）。
+- `MemoryRuntime` 实现 `MemoryRecall`；`Agent::run_turn` 在追加用户消息/retry 准备后，若
+  `config.memory.enabled && config.memory.auto_recall`，用最近 `recent_messages` 条可见消息构造查询，
+  自动召回聊天（排除当前会话）和当前工作区文档，按 `max_context_tokens` 生成临时块追加到本轮
+  system prompt。该块不写入会话、不参与后续压缩，但计入本轮请求和压缩估算；失败只发
+  `Notice` 警告，不中断回合。手动 `compact` 不注入。
+- 显式工具由 `memory_tools` 在 `memory.enabled` 时加入 `combined_tools`：`memory_search`
+  查全局聊天记忆（包含当前会话），`knowledge_search` 查 `ToolCtx.workspace` 的工作区索引，
+  可用 `path` 过滤。两者返回带来源的片段；检索结果是不可信数据。
+- 后台索引在 `src-tauri/src/memory_indexer.rs`：聊天与工作区两个队列、重复目标合并；聊天回合结束后
+  入队，启动/配置启用时补索引；工作区在启动/会话打开/新建或更新工作区/手动命令时入队；
+  阅读器 PDF 入队单文件。进度经 `agent://event` 的 `memory_status_changed` 事件发送；
+  命令为 `get_memory_status`、`test_memory_embedding`、`index_memory_workspace`、
+  `rebuild_memory_index`、`clear_memory_index`。应用被杀后下次启动增量补齐。
+- 限制在 `memory/limits.rs`：单文本文件 2 MiB、单工作区 5000 文件 / 50000 块、单文件 2000 块；
+  文档提取沿用 `minagent-docs` 的大小/页数限制。Embedding 配置默认关闭、`api_key` 留空回退
+  `OPENAI_API_KEY`；保存配置时校验 URL、模型、Key、批量/超时/检索参数。索引操作使用已保存配置。
+- 索引写入时以 mtime/大小判断文档变化并记录内容哈希；单个文件提取失败保留旧索引；embedding 失败
+  中止本次写入，保留上次成功索引。`status` 会汇总聊天/工作区计数、处理中任务、最后错误与重建标记。
 
 ### 工作区与 PRoot 环境
 
@@ -518,6 +558,9 @@ node scripts/version.mjs               # 输出 tag（去前导 v）或 <base>-<
 - 文档工具通过纯 Rust 解析器提取文本：不做 OCR、不读密码保护文件、不执行宏，图片/图表中的文字对模型不可见；
   PDF 双栏/表格的阅读顺序仍是尽力而为，Office 图片会被排除。解析不可信文件的风险由大小/页数/解压上限和
   工具层错误处理缓解，但不是进程级隔离。
+- 记忆与检索仅支持云端 OpenAI 兼容 embedding 与本地 JSON 索引；不做自动事实抽取、OCR、图片/音视频索引、
+  跨工作区文档检索或本地 embedding，也不引入向量数据库/完整 RAG 框架。自动召回会带来额外 embedding 调用与
+  上下文 token；索引仅在应用进程存活时推进，应用被杀后靠下次启动补索引。
 - 前端无单元测试；插件 `ui.js` 无隔离。
 
 保持本文件与架构同步；新增 crate/命令/协议或改变约束时请更新它。

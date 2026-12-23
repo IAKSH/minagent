@@ -4,10 +4,12 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use minagent_core::memory::MemoryRuntime;
 use minagent_core::{Config, SessionStore};
 use minagent_proot::ProotRuntime;
 
 use crate::mcp_manager::McpManager;
+use crate::memory_indexer::MemoryIndexer;
 use crate::paths::Paths;
 use crate::plugin_manager::PluginManager;
 
@@ -72,6 +74,8 @@ pub struct AppState {
     pub mcp: Arc<McpManager>,
     pub proot: Arc<ProotRuntime>,
     pub runs: Runs,
+    pub memory: Arc<MemoryRuntime>,
+    pub memory_indexer: MemoryIndexer,
 }
 
 #[cfg(test)]
