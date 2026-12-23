@@ -2,6 +2,7 @@ pub mod history;
 pub mod prompt;
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -16,9 +17,10 @@ use crate::config::Config;
 use crate::context::{self, compress, estimate};
 use crate::error::{Error, Result};
 use crate::llm::{ChatRequest, LlmClient, StreamEvent};
+use crate::memory::{format_recall_block, MemoryRecall, RecallRequest};
 use crate::model::ResolvedModel;
 use crate::runtime::SessionRuntime;
-use crate::session::{CompactionRecord, Message, Session, SessionView, ToolCall};
+use crate::session::{CompactionRecord, Message, Role, Session, SessionView, ToolCall};
 use crate::skills::Skill;
 use crate::thinking::ThinkingSplitter;
 use crate::tools::{ToolCtx, ToolOutputStream, ToolRegistry};
@@ -170,6 +172,7 @@ pub struct Agent {
     pub tools: ToolRegistry,
     pub skills: Vec<Skill>,
     pub runtime: Option<Arc<dyn SessionRuntime>>,
+    pub memory: Option<Arc<dyn MemoryRecall>>,
 }
 
 #[derive(Default)]
@@ -194,11 +197,17 @@ impl Agent {
             tools,
             skills,
             runtime: None,
+            memory: None,
         }
     }
 
     pub fn with_runtime(mut self, runtime: Arc<dyn SessionRuntime>) -> Self {
         self.runtime = Some(runtime);
+        self
+    }
+
+    pub fn with_memory(mut self, memory: Arc<dyn MemoryRecall>) -> Self {
+        self.memory = Some(memory);
         self
     }
 
@@ -292,6 +301,49 @@ impl Agent {
             return Err(Error::Config("缺少用户消息".to_string()));
         }
 
+        let mut recall_block = String::new();
+        if self.config.memory.enabled && self.config.memory.auto_recall {
+            if let Some(memory) = &self.memory {
+                if let Some(query) = recall_query(
+                    session,
+                    self.config.memory.recall.recent_messages,
+                    self.config.memory.recall.max_query_chars,
+                ) {
+                    let request = RecallRequest {
+                        config: self.config.memory.clone(),
+                        query,
+                        current_session: Some(session.id),
+                        workspace: Some(PathBuf::from(&session.workspace)),
+                        exclude_current_session: true,
+                    };
+                    let recall = memory.recall(request);
+                    tokio::pin!(recall);
+                    let result = tokio::select! {
+                        _ = cancel.cancelled() => {
+                            outcome.canceled = true;
+                            None
+                        }
+                        result = &mut recall => Some(result),
+                    };
+                    match result {
+                        Some(Ok(outcome)) => {
+                            recall_block = format_recall_block(
+                                &outcome,
+                                self.config.memory.recall.max_context_tokens,
+                            );
+                        }
+                        Some(Err(error)) => {
+                            sink.emit(AgentEvent::Notice {
+                                level: "warn".to_string(),
+                                message: format!("记忆检索失败，本轮不使用自动召回: {error}"),
+                            });
+                        }
+                        None => {}
+                    }
+                }
+            }
+        }
+
         let mut completed = false;
         'turns: for iteration in 0..self.config.agent.max_iterations {
             if cancel.is_cancelled() {
@@ -300,7 +352,16 @@ impl Agent {
             }
             outcome.iterations = iteration + 1;
 
-            if let Err(error) = self.compact_if_needed(session, false, sink, &cancel).await {
+            let base_system = self.system_prompt(session);
+            let system = if recall_block.is_empty() {
+                base_system
+            } else {
+                format!("{base_system}\n\n{recall_block}")
+            };
+            if let Err(error) = self
+                .compact_if_needed(session, false, sink, &cancel, Some(&system))
+                .await
+            {
                 if matches!(error, Error::Canceled) {
                     outcome.canceled = true;
                     break;
@@ -311,7 +372,6 @@ impl Agent {
                 });
             }
 
-            let system = self.system_prompt(session);
             let request = ChatRequest {
                 model: self.model.model.clone(),
                 messages: history::build_messages(session, &system, self.model.supports_images),
@@ -560,7 +620,7 @@ impl Agent {
         sink: &mut TurnSink,
         cancel: CancellationToken,
     ) -> Result<bool> {
-        self.compact_if_needed(session, force, sink, &cancel).await
+        self.compact_if_needed(session, force, sink, &cancel, None).await
     }
 
     async fn compact_if_needed(
@@ -569,10 +629,13 @@ impl Agent {
         force: bool,
         sink: &mut TurnSink,
         cancel: &CancellationToken,
+        system_override: Option<&str>,
     ) -> Result<bool> {
         let mut compacted = false;
         for attempt in 0..2 {
-            let system = self.system_prompt(session);
+            let system = system_override
+                .map(str::to_string)
+                .unwrap_or_else(|| self.system_prompt(session));
             let specs = self.tools.specs();
             let estimated = estimate::estimate_request(
                 &system,
@@ -667,6 +730,33 @@ fn non_empty(text: String) -> Option<String> {
     }
 }
 
+fn recall_query(session: &Session, recent: usize, max_chars: usize) -> Option<String> {
+    let mut parts: Vec<&str> = session
+        .messages
+        .iter()
+        .rev()
+        .filter(|message| {
+            !message.hidden
+                && matches!(message.role, Role::User | Role::Assistant)
+                && !message.content.trim().is_empty()
+        })
+        .take(recent.max(1))
+        .map(|message| message.content.as_str())
+        .collect();
+    parts.reverse();
+    let query = parts.join("\n");
+    let query = query.trim();
+    if query.is_empty() {
+        return None;
+    }
+    let chars: Vec<char> = query.chars().collect();
+    if chars.len() > max_chars {
+        Some(chars.into_iter().take(max_chars).collect())
+    } else {
+        Some(query.to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
@@ -676,6 +766,7 @@ mod tests {
 
     use super::*;
     use crate::llm::{Completion, ToolSpec};
+    use crate::memory::{MemoryHit, MemorySource, RecallOutcome};
     use crate::tools::{Tool, ToolOutput, ToolOutputChunk, ToolOutputStream};
 
     enum MockStep {
@@ -688,6 +779,7 @@ mod tests {
     struct MockLlm {
         steps: Arc<Mutex<Vec<MockStep>>>,
         summary: Arc<Mutex<String>>,
+        requests: Arc<Mutex<Vec<ChatRequest>>>,
     }
 
     impl MockLlm {
@@ -695,6 +787,7 @@ mod tests {
             Self {
                 steps: Arc::new(Mutex::new(steps)),
                 summary: Arc::new(Mutex::new("总结后的历史".to_string())),
+                requests: Arc::new(Mutex::new(Vec::new())),
             }
         }
     }
@@ -702,9 +795,12 @@ mod tests {
     impl LlmClient for MockLlm {
         fn stream(
             &self,
-            _request: ChatRequest,
+            request: ChatRequest,
             _cancel: CancellationToken,
         ) -> BoxStream<'static, Result<StreamEvent>> {
+            if let Ok(mut requests) = self.requests.lock() {
+                requests.push(request);
+            }
             let step = {
                 let mut steps = self.steps.lock().unwrap();
                 if steps.is_empty() {
@@ -747,6 +843,34 @@ mod tests {
     }
 
     struct EchoTool;
+
+    struct FixedMemory {
+        fail: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl MemoryRecall for FixedMemory {
+        async fn recall(&self, _request: RecallRequest) -> Result<RecallOutcome> {
+            if self.fail {
+                return Err(Error::Memory("mock memory failure".to_string()));
+            }
+            Ok(RecallOutcome {
+                chat: vec![MemoryHit {
+                    source: MemorySource::Chat,
+                    score: 0.9,
+                    text: "remembered fact".to_string(),
+                    session_id: Some(Uuid::new_v4()),
+                    session_title: Some("old session".to_string()),
+                    message_id: None,
+                    role: Some("user".to_string()),
+                    created_at: None,
+                    path: None,
+                    unit: None,
+                }],
+                workspace: Vec::new(),
+            })
+        }
+    }
 
     #[async_trait::async_trait]
     impl Tool for EchoTool {
@@ -862,6 +986,71 @@ mod tests {
         assert!(events
             .iter()
             .any(|event| matches!(event, AgentEvent::TurnFinished { .. })));
+    }
+
+    #[tokio::test]
+    async fn injects_auto_recall_without_persisting_it() {
+        let llm = MockLlm::new(vec![MockStep::Events(vec![
+            StreamEvent::Text("answer".to_string()),
+            StreamEvent::Done,
+        ])]);
+        let requests = llm.requests.clone();
+        let mut agent = agent_with(llm, Vec::new())
+            .with_memory(Arc::new(FixedMemory { fail: false }));
+        agent.config.memory.enabled = true;
+        agent.config.memory.auto_recall = true;
+        let mut session = Session::new(workspace());
+        let (mut sink, _) = sink();
+        agent
+            .run_turn(
+                &mut session,
+                TurnInput::message("what did we discuss?"),
+                &mut sink,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(session.messages.len(), 2);
+        let requests = requests.lock().unwrap();
+        let system = requests[0].messages[0].content.as_text().unwrap();
+        assert!(system.contains("## 相关记忆与资料（自动召回）"));
+        assert!(system.contains("remembered fact"));
+        assert!(!session
+            .messages
+            .iter()
+            .any(|message| message.content.contains("remembered fact")));
+    }
+
+    #[tokio::test]
+    async fn recall_failure_warns_but_does_not_fail_the_turn() {
+        let llm = MockLlm::new(vec![MockStep::Events(vec![
+            StreamEvent::Text("still works".to_string()),
+            StreamEvent::Done,
+        ])]);
+        let mut agent = agent_with(llm, Vec::new()).with_memory(Arc::new(FixedMemory { fail: true }));
+        agent.config.memory.enabled = true;
+        agent.config.memory.auto_recall = true;
+        let mut session = Session::new(workspace());
+        let (mut sink, events) = sink();
+        let outcome = agent
+            .run_turn(
+                &mut session,
+                TurnInput::message("hello"),
+                &mut sink,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!outcome.canceled);
+        assert!(session
+            .messages
+            .iter()
+            .any(|message| message.content == "still works"));
+        assert!(events.lock().unwrap().iter().any(|event| matches!(
+            event,
+            AgentEvent::Notice { level, message }
+                if level == "warn" && message.contains("记忆检索失败")
+        )));
     }
 
     #[tokio::test]
