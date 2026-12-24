@@ -5,16 +5,45 @@ use futures_util::stream::BoxStream;
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
 use crate::error::{Error, Result};
 use crate::llm::sse::{parse_chunk, SseParser};
 use crate::llm::{ChatRequest, Completion, LlmClient, StreamEvent, ToolSpec, Usage};
+
+const OPENCODE_SESSION_HEADER: &str = "x-opencode-session";
+
+/// Returns the `x-opencode-session` value for OpenCode Go/Console gateways
+/// (`opencode.ai`). Other providers never receive this header.
+///
+/// The conversation session ID keeps routing and prompt caching stable. When
+/// a request has no conversation (for example `GET /models`), a per-client
+/// fallback UUID is used so the header is still present.
+fn opencode_session_value<'a>(
+    base_url: &str,
+    session_id: Option<&'a str>,
+    fallback_session_id: &'a str,
+) -> Option<&'a str> {
+    let host = reqwest::Url::parse(base_url)
+        .ok()?
+        .host_str()?
+        .to_ascii_lowercase();
+    let is_opencode = host == "opencode.ai" || host.ends_with(".opencode.ai");
+    if !is_opencode {
+        return None;
+    }
+    let session_id = session_id.map(str::trim).filter(|value| !value.is_empty());
+    Some(session_id.unwrap_or(fallback_session_id))
+}
 
 #[derive(Clone)]
 pub struct OpenAiClient {
     http: reqwest::Client,
     base_url: String,
     api_key: String,
+    /// Session identifier for gateways that require `x-opencode-session` on
+    /// requests that have no conversation associated with them.
+    fallback_session_id: String,
 }
 
 impl OpenAiClient {
@@ -29,7 +58,35 @@ impl OpenAiClient {
             http,
             base_url: base_url.trim().trim_end_matches('/').to_string(),
             api_key: String::new(),
+            fallback_session_id: Uuid::new_v4().to_string(),
         })
+    }
+
+    fn apply_opencode_session(
+        &self,
+        builder: reqwest::RequestBuilder,
+        session_id: Option<&str>,
+    ) -> reqwest::RequestBuilder {
+        match opencode_session_value(
+            &self.base_url,
+            session_id,
+            &self.fallback_session_id,
+        ) {
+            Some(value) => builder.header(OPENCODE_SESSION_HEADER, value),
+            None => builder,
+        }
+    }
+
+    fn chat_request(
+        &self,
+        body: &Value,
+        session_id: Option<&str>,
+    ) -> reqwest::RequestBuilder {
+        let builder = self
+            .http
+            .post(format!("{}/chat/completions", self.base_url))
+            .bearer_auth(&self.api_key);
+        self.apply_opencode_session(builder, session_id).json(body)
     }
 
     pub fn with_api_key(self, api_key: impl Into<String>) -> Self {
@@ -44,9 +101,12 @@ impl OpenAiClient {
             return Err(Error::Config("未配置 API Key".to_string()));
         }
         let response = self
-            .http
-            .get(format!("{}/models", self.base_url))
-            .bearer_auth(&self.api_key)
+            .apply_opencode_session(
+                self.http
+                    .get(format!("{}/models", self.base_url))
+                    .bearer_auth(&self.api_key),
+                None,
+            )
             .send()
             .await?;
         if !response.status().is_success() {
@@ -182,15 +242,13 @@ impl LlmClient for OpenAiClient {
             Ok(body) => body,
             Err(error) => return Box::pin(futures_util::stream::once(async move { Err(error) })),
         };
+        let session_id = request.session_id.clone();
         Box::pin(async_stream::try_stream! {
             if client.api_key.is_empty() {
                 Err(Error::Config("未配置 API Key，请在设置中填写".to_string()))?;
             }
             let response = client
-                .http
-                .post(format!("{}/chat/completions", client.base_url))
-                .bearer_auth(&client.api_key)
-                .json(&body)
+                .chat_request(&body, session_id.as_deref())
                 .send()
                 .await?;
             let status = response.status();
@@ -233,10 +291,7 @@ impl LlmClient for OpenAiClient {
                 return Err(Error::Config("未配置 API Key".to_string()));
             }
             let response = client
-                .http
-                .post(format!("{}/chat/completions", client.base_url))
-                .bearer_auth(&client.api_key)
-                .json(&body)
+                .chat_request(&body, request.session_id.as_deref())
                 .send()
                 .await?;
             if !response.status().is_success() {
@@ -265,7 +320,65 @@ mod tests {
             reasoning_effort: Some("low".to_string()),
             extra_body: Some(json!({"enable_thinking": true})),
             include_usage: true,
+            session_id: Some("session-test".to_string()),
         }
+    }
+
+    #[test]
+    fn opencode_session_header_uses_conversation_id() {
+        assert_eq!(
+            opencode_session_value(
+                "https://opencode.ai/zen/go/v1",
+                Some("uuid-1"),
+                "fallback"
+            ),
+            Some("uuid-1")
+        );
+        assert_eq!(
+            opencode_session_value(
+                "https://opencode.ai/inference/go/openai/v1",
+                None,
+                "fallback"
+            ),
+            Some("fallback")
+        );
+        assert_eq!(
+            opencode_session_value("https://api.openai.com/v1", Some("uuid-1"), "fallback"),
+            None
+        );
+    }
+
+    #[test]
+    fn opencode_session_header_is_attached_to_opencode_requests_only() {
+        let client = OpenAiClient::new("https://opencode.ai/zen/go/v1").unwrap();
+        let request = client
+            .apply_opencode_session(
+                client
+                    .http
+                    .post("https://opencode.ai/zen/go/v1/chat/completions"),
+                Some("conv-123"),
+            )
+            .build()
+            .unwrap();
+        assert_eq!(
+            request
+                .headers()
+                .get("x-opencode-session")
+                .and_then(|value| value.to_str().ok()),
+            Some("conv-123")
+        );
+
+        let other = OpenAiClient::new("https://api.openai.com/v1").unwrap();
+        let request = other
+            .apply_opencode_session(
+                other
+                    .http
+                    .post("https://api.openai.com/v1/chat/completions"),
+                Some("conv-123"),
+            )
+            .build()
+            .unwrap();
+        assert!(request.headers().get("x-opencode-session").is_none());
     }
 
     #[test]

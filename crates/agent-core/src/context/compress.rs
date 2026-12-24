@@ -89,6 +89,7 @@ pub fn compression_request(
         reasoning_effort: None,
         extra_body: None,
         include_usage: false,
+        session_id: None,
     }
 }
 

@@ -164,6 +164,10 @@ pub struct ChatRequest {
     pub reasoning_effort: Option<String>,
     pub extra_body: Option<Value>,
     pub include_usage: bool,
+    /// Stable conversation identifier. Gateways such as OpenCode Go require it
+    /// as the `x-opencode-session` header so requests can be routed and the
+    /// prompt cache reused; unrelated providers never see it.
+    pub session_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
