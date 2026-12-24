@@ -189,6 +189,7 @@ impl Tool for RunCommandTool {
         ToolOutput {
             content: truncate_output(&text, ctx.max_output_chars),
             is_error: !status.success(),
+            attachments: Vec::new(),
         }
     }
 }

@@ -384,6 +384,7 @@ impl Agent {
                     .map(|effort| effort.as_str().to_string()),
                 extra_body: self.model.extra_body.clone(),
                 include_usage: self.model.include_usage,
+                session_id: Some(session.id.to_string()),
             };
             let request_has_images = request.messages.iter().any(|message| message.has_images());
 
@@ -584,7 +585,12 @@ impl Agent {
                     }
                 }
                 let duration_ms = started.elapsed().as_millis() as u64;
-                session.append_tool(&call.id, output.content.clone(), output.is_error);
+                session.append_tool_with_attachments(
+                    &call.id,
+                    output.content.clone(),
+                    output.is_error,
+                    output.attachments,
+                );
                 sink.persist(session);
                 sink.emit(AgentEvent::ToolFinished {
                     id: call.id.clone(),
@@ -669,7 +675,8 @@ impl Agent {
                 3000,
                 60_000,
             );
-            let request = compress::compression_request(&self.config, &self.model, &transcript);
+            let mut request = compress::compression_request(&self.config, &self.model, &transcript);
+            request.session_id = Some(session.id.to_string());
             if cancel.is_cancelled() {
                 return Err(Error::Canceled);
             }
@@ -888,6 +895,35 @@ mod tests {
     }
 
     struct StreamingTool;
+
+    struct ImageTool {
+        path: String,
+    }
+
+    #[async_trait::async_trait]
+    impl Tool for ImageTool {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec {
+                name: "read_image".to_string(),
+                description: "read image".to_string(),
+                parameters: json!({"type": "object"}),
+            }
+        }
+
+        async fn call(&self, _args: Value, _ctx: &ToolCtx) -> ToolOutput {
+            ToolOutput::ok_with_attachments(
+                "已读取图片",
+                vec![crate::attachment::Attachment {
+                    id: "image-1".to_string(),
+                    name: "shot.png".to_string(),
+                    path: self.path.clone(),
+                    mime: "image/png".to_string(),
+                    size: 8,
+                    kind: "image".to_string(),
+                }],
+            )
+        }
+    }
 
     #[async_trait::async_trait]
     impl Tool for StreamingTool {
@@ -1122,6 +1158,62 @@ mod tests {
         assert!(events
             .iter()
             .any(|event| matches!(event, AgentEvent::ToolFinished { ok: true, .. })));
+    }
+
+    #[tokio::test]
+    async fn persists_tool_image_attachments_and_sends_them_next_request() {
+        let dir =
+            std::env::temp_dir().join(format!("minagent-agent-image-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("shot.png");
+        std::fs::write(&path, b"fake-png").unwrap();
+        let llm = MockLlm::new(vec![
+            MockStep::Events(vec![
+                StreamEvent::ToolCallDelta {
+                    index: 0,
+                    id: Some("call_img".to_string()),
+                    name: Some("read_image".to_string()),
+                    arguments: Some("{\"path\":\"shot.png\"}".to_string()),
+                },
+                StreamEvent::Finish("tool_calls".to_string()),
+                StreamEvent::Done,
+            ]),
+            MockStep::Events(vec![
+                StreamEvent::Text("看到了".to_string()),
+                StreamEvent::Done,
+            ]),
+        ]);
+        let requests = llm.requests.clone();
+        let mut agent = agent_with(
+            llm,
+            vec![Arc::new(ImageTool {
+                path: path.to_string_lossy().to_string(),
+            })],
+        );
+        agent.model.supports_images = true;
+        let mut session = Session::new(workspace());
+        let (mut sink, _) = sink();
+        agent
+            .run_turn(
+                &mut session,
+                TurnInput::message("看看这张图"),
+                &mut sink,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(session.messages.len(), 4);
+        assert_eq!(session.messages[2].role, crate::session::Role::Tool);
+        assert_eq!(session.messages[2].attachments.len(), 1);
+        assert_eq!(session.messages[2].attachments[0].name, "shot.png");
+
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        let second = &requests[1].messages;
+        assert!(second.iter().any(|message| {
+            message.role == "user" && message.has_images()
+        }));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[tokio::test]

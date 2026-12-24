@@ -95,7 +95,8 @@ pub struct Message {
     pub tool_calls: Vec<ToolCall>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
-    /// 用户消息携带的附件（assistant / tool 消息为空）。
+    /// 用户消息携带的附件，或 tool 消息读取到的图片（`read_image`）。
+    /// 构建模型请求时，tool 消息里的图片会内联为紧随其后的一条合成 user 消息。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Attachment>,
     #[serde(default)]
@@ -371,7 +372,18 @@ impl Session {
         content: impl Into<String>,
         is_error: bool,
     ) -> Message {
-        let message = Message::tool(tool_call_id, content, is_error);
+        self.append_tool_with_attachments(tool_call_id, content, is_error, Vec::new())
+    }
+
+    pub fn append_tool_with_attachments(
+        &mut self,
+        tool_call_id: impl Into<String>,
+        content: impl Into<String>,
+        is_error: bool,
+        attachments: Vec<Attachment>,
+    ) -> Message {
+        let mut message = Message::tool(tool_call_id, content, is_error);
+        message.attachments = attachments;
         self.messages.push(message.clone());
         self.touch();
         message

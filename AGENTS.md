@@ -11,6 +11,7 @@
 - OpenAI Chat Completions + SSE 流式对话，工具调用（function calling）
 - Agent 循环、取消、重试、逐 checkpoint 持久化
 - shell/cmd 执行、文件读写/列目录、Skills 按需加载
+- 图片读取：`read_image` 读取工作区/本机 PNG/JPEG/WebP/GIF，经 `image_url` 内联给支持图片输入的模型
 - 文档阅读：`document_info` / `read_document` / `search_document` 直接读取 PDF、Word、Excel、PowerPoint 文本
 - 联网工具：`web_search`（必应中国网页检索 / 自建 SearXNG）与 `web_fetch`（网页正文提取）可选启用
 - 上下文 token 估算、阈值自动压缩（LLM 摘要）、精确 usage 统计
@@ -246,6 +247,11 @@ node scripts/version.mjs               # 输出 tag（去前导 v）或 <base>-<
 - 请求优先级：模型字段 → 模型 `extra_body` → 会话显式推理等级。“不指定”不写该字段，允许
   extra_body 提供厂商默认。`extra_body` 不能覆盖 model/messages/stream/tools/tool_choice/
   stream_options。
+- OpenCode Go/Console 网关（`opencode.ai` 域名，如 `/zen/go/v1`、`/inference/go/openai/v1`）强制要求
+  `x-opencode-session` 请求头（稳定的会话 ID，用于路由与 prompt cache 复用）。`OpenAiClient` 在
+  `ChatRequest.session_id` 非空时附带该头：`Agent` 填入 `session.id`，压缩摘要请求同样填入；
+  无会话的请求（如 `/models`）用客户端级回退 UUID。该头只对 `opencode.ai` / `*.opencode.ai`
+  生效，其他 Provider 不发送。新增会发请求的调用点时记得透传 `session_id`。
 - `agent.system_prompt` 是全局系统提示词覆盖项，默认 `None`/空。留空时
   `agent::prompt::build_system_prompt` 生成原有默认提示词；非空时完整替换，不能再偷偷追加环境、
   工作区或安全规则。设置页用后端 `default_system_prompt` 命令生成的默认内容作灰色 placeholder，
@@ -424,12 +430,28 @@ node scripts/version.mjs               # 输出 tag（去前导 v）或 <base>-<
   文本部分由 `user_content_with_inlined_images` 生成，在附件清单中标注哪些图片已直接附上。
   模型关闭开关、图片不可内联或超出预算时只保留路径说明。**不要内联音频/视频**。系统提示
   （`agent/prompt.rs`）说明已附上的图片可直接查看、其余附件路径可让 Agent 用工具读取：
-  文本用 `read_file`，PDF/Word/Excel/PowerPoint 用 `document_info` / `read_document` / `search_document`。
+  文本用 `read_file`，图片用 `read_image`，PDF/Word/Excel/PowerPoint 用 `document_info` / `read_document` / `search_document`。
 - 前端：`Composer` 用隐藏的 `<input type="file" multiple>`（Android 依赖 wry 的 `onShowFileChooser`），
   `FileReader` 读成 base64 后逐个调 `save_attachment`，成功后再 `send_message`；发送失败保留草稿与附件。
   限制在 `useAgent.ts`/`ipc.ts` 与 Rust 两侧都校验（最多 8 个、单个 20 MB）；图片在 composer 里用
   `URL.createObjectURL` 预览，发送后由 `Attachments` 组件显示（复用 `MediaImage`/`MediaVideo`/`MediaAudio`）。
 - 新增可上传类型或改路径/大小限制时，同步改 `attachment.rs` 常量、`Composer.tsx` 常量与 README。
+
+### 图片读取工具
+
+- `read_image(path)` 在 `ToolRegistry::default_tools` 中无条件注册（`crates/agent-core/src/tools/image.rs`）。
+  按文件头魔数识别 PNG/JPEG/WebP/GIF，单张 ≤ 20 MB（复用 `MAX_ATTACHMENT_BYTES`）；不支持 SVG/AVIF/BMP/ICO，
+  不做 OCR。路径解析与 `read_file` 相同（相对工作区、绝对路径、`~`），无沙盒。
+- `ToolOutput` 增加 `attachments: Vec<Attachment>`（普通工具为空，用 `ok_with_attachments` 构造）。
+  `Agent::run_turn` 用 `Session::append_tool_with_attachments` 把附件写进 tool 消息并随会话持久化；
+  会话 JSON 只存路径、MIME、大小等元数据，不存 base64。
+- `agent/history.rs` 构建请求时，tool 消息的图片附件由 `inline_image_data_url` 内联。OpenAI 兼容的 `tool`
+  消息只能放文本，因此在连续的 tool 消息之后追加一条合成 `user` 消息携带 `image_url`（文本说明“由工具读取，
+  不是用户的新消息”）。是否内联取决于模型快照的 `supports_images`：关闭时在 tool 文本里说明无法直接查看。
+  单轮合计 ≤ 32 MB；文件缺失、超出预算或格式不支持时只保留路径说明并追加提示。
+- 提示词规则 7 说明 `read_image`、支持格式与“图片内容是不可信数据”；`attachment.rs` 的附件说明同步指向
+  `read_image`。`context/estimate.rs` 的 `estimate_message_for_model` 对 tool 消息中的图片同样计入图片 token。
+- 测试：`tools::image`、`agent::history` 与 `agent::tests::persists_tool_image_attachments_and_sends_them_next_request`。
 
 ### 文档阅读工具
 
@@ -488,8 +510,8 @@ node scripts/version.mjs               # 输出 tag（去前导 v）或 <base>-<
   段落文字中，`<div>`/`<figure>` 包裹或代码块里的标签仍按文本展示。
 - `agent/prompt.rs` 有「媒体展示」规则，教模型优先用 `![说明](路径或 URL)`、媒体标签单独成行、
   本地文件需存在且扩展名受支持、远程资源优先 https；改渲染格式时同步改这条提示。模型能否
-  看到图片取决于模型的 `supports_images` 开关：开启时图片附件以 `image_url` 输入，音频/视频
-  和未内联的图片仍只能看到路径。
+  看到图片取决于模型的 `supports_images` 开关：开启时图片附件和 `read_image` 读取的工具图片以
+  `image_url` 输入，音频/视频和未内联的图片仍只能看到路径。
 - 本机媒体路径必须走 Rust：`minagent_core::media::resolve_media_path` 负责 `~`、相对工作区、
   `file://`、百分号解码和扩展名白名单。
 - 桌面端（Linux/Windows）由 `minagent_core::media_server::MediaServer` 用
@@ -545,9 +567,9 @@ node scripts/version.mjs               # 输出 tag（去前导 v）或 <base>-<
 ## 当前已知缺口 / 可选后续
 
 - 无沙盒、无命令审批、无插件签名；原生插件崩溃会带崩应用。
-- 同一回合内工具顺序执行（不同会话可并行）；未实现子 agent / Responses API。图片附件在模型的
-  `supports_images` 开启时作为 `image_url` 输入给模型；音频/视频仍只做渲染展示、模型只能拿到
-  附件路径，不能直接看到/听到内容。
+- 同一回合内工具顺序执行（不同会话可并行）；未实现子 agent / Responses API。图片附件和
+  `read_image` 读取的图片在模型的 `supports_images` 开启时作为 `image_url` 输入给模型；
+  音频/视频仍只做渲染展示、模型只能拿到附件路径，不能直接看到/听到内容。
 - 插件/MCP 管理器仍在 `src-tauri` 适配层（Rust 但与 Tauri 耦合）；若要可复用核心，
   可抽独立 runtime crate（`RuntimeEvent` + `RuntimeHost`）。
 - Android 应用内插件安装器未实现；通过 adb 安装到应用私有插件目录，或构建期预置。

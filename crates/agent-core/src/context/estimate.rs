@@ -75,7 +75,7 @@ pub fn estimate_message(message: &Message) -> usize {
 
 pub fn estimate_message_for_model(message: &Message, supports_images: bool) -> usize {
     let mut tokens = estimate_message(message);
-    if supports_images && message.role == Role::User {
+    if supports_images && matches!(message.role, Role::User | Role::Tool) {
         let images = message
             .attachments
             .iter()

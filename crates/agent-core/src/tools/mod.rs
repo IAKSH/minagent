@@ -1,5 +1,6 @@
 pub mod docs;
 pub mod files;
+pub mod image;
 pub mod shell;
 pub mod skill_tool;
 pub mod web;
@@ -15,6 +16,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::Config;
+use crate::attachment::Attachment;
 use crate::llm::ToolSpec;
 use crate::runtime::ShellLauncher;
 use crate::skills::Skill;
@@ -54,6 +56,9 @@ pub struct ToolCtx {
 pub struct ToolOutput {
     pub content: String,
     pub is_error: bool,
+    /// 工具读取到的图片等附件；由 Agent 持久化到对应的 tool 消息，
+    /// 构建模型请求时再内联为图片内容。普通工具返回空列表。
+    pub attachments: Vec<Attachment>,
 }
 
 impl ToolOutput {
@@ -61,6 +66,18 @@ impl ToolOutput {
         Self {
             content: content.into(),
             is_error: false,
+            attachments: Vec::new(),
+        }
+    }
+
+    pub fn ok_with_attachments(
+        content: impl Into<String>,
+        attachments: Vec<Attachment>,
+    ) -> Self {
+        Self {
+            content: content.into(),
+            is_error: false,
+            attachments,
         }
     }
 
@@ -68,6 +85,7 @@ impl ToolOutput {
         Self {
             content: format!("ERROR: {}", content.into()),
             is_error: true,
+            attachments: Vec::new(),
         }
     }
 }
@@ -113,6 +131,7 @@ impl ToolRegistry {
         ToolOutput {
             content: truncate_output(&output.content, ctx.max_output_chars),
             is_error: output.is_error,
+            attachments: output.attachments,
         }
     }
 
@@ -122,6 +141,7 @@ impl ToolRegistry {
             Arc::new(files::ReadFileTool),
             Arc::new(files::WriteFileTool),
             Arc::new(files::ListDirTool),
+            Arc::new(image::ReadImageTool),
             Arc::new(docs::DocumentInfoTool),
             Arc::new(docs::ReadDocumentTool),
             Arc::new(docs::SearchDocumentTool),
@@ -254,7 +274,12 @@ mod tests {
             .iter()
             .map(|tool| tool.spec().name)
             .collect::<Vec<_>>();
-        for expected in ["document_info", "read_document", "search_document"] {
+        for expected in [
+            "document_info",
+            "read_document",
+            "search_document",
+            "read_image",
+        ] {
             assert!(
                 names.iter().any(|name| name == expected),
                 "missing {expected}"
