@@ -14,6 +14,13 @@ export function formatNumber(value: number): string {
   return value.toLocaleString("zh-CN");
 }
 
+/** Usage ratios below one percent should not round down to a misleading "0%". */
+export function formatPercent(ratio: number | null | undefined): string {
+  const percent = Math.max(0, Math.min(100, (ratio ?? 0) * 100));
+  if (percent > 0 && percent < 1) return "<1%";
+  return `${Math.round(percent)}%`;
+}
+
 export function sourceLabel(source: SkillSource): string {
   if (source.kind === "builtin") return "内置";
   if (source.kind === "plugin") return `插件 ${source.id}`;

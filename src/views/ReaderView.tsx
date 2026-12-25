@@ -14,6 +14,7 @@ import type {
   PDFDocumentProxy,
 } from "pdfjs-dist";
 
+import ContextBar from "../components/ContextBar";
 import Icon from "../components/Icon";
 import PdfPage from "../components/PdfPage";
 import ChatView from "./ChatView";
@@ -2086,6 +2087,20 @@ export default function ReaderView({
               <small>AI 对话</small>
               <strong>{sessionTitle}</strong>
             </div>
+            <ContextBar
+              context={agent.session?.context ?? null}
+              unavailable={
+                agent.session
+                  ? agent.session.model.error ?? "当前模型不可用"
+                  : "正在加载会话"
+              }
+              busy={agent.sessionBusy}
+              statsOpen={agent.statsOpen}
+              onToggleStats={() => agent.setStatsOpen(!agent.statsOpen)}
+              onCompact={() => {
+                agent.compact().catch(() => undefined);
+              }}
+            />
             <div className="ai-dialog-actions">
               <button
                 type="button"

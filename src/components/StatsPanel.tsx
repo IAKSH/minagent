@@ -1,4 +1,4 @@
-import { formatNumber } from "../lib/format";
+import { formatNumber, formatPercent } from "../lib/format";
 import type { ContextStats, SessionStats } from "../types";
 import Icon from "./Icon";
 
@@ -17,7 +17,7 @@ export default function StatsPanel({
     { label: "压缩阈值", value: formatNumber(context?.threshold_tokens ?? 0) },
     {
       label: "占用比例",
-      value: `${Math.round((context?.usage_ratio ?? 0) * 100)}%`,
+      value: formatPercent(context?.usage_ratio),
     },
     { label: "消息数", value: formatNumber(context?.message_count ?? 0) },
     { label: "摘要 tokens", value: formatNumber(context?.summary_tokens ?? 0) },

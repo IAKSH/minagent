@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type DragEvent } from "react";
 
 import { formatBytes } from "../lib/format";
-import Icon from "./Icon";
+import Icon, { BrandMark } from "./Icon";
 import type { Config, ModelView, ReasoningEffort } from "../types";
 
 const MAX_FILES = 8;
@@ -50,11 +50,13 @@ export default function Composer({
   const [warning, setWarning] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [selectionPending, setSelectionPending] = useState(false);
+  const [dragging, setDragging] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const previewUrlsRef = useRef<string[]>([]);
   const nextIdRef = useRef(1);
   const processedInjectionRef = useRef<number | null>(null);
+  const dragDepthRef = useRef(0);
   const modelReady = Boolean(model?.available);
   const providerModels =
     config?.providers.flatMap((provider) =>
@@ -75,7 +77,7 @@ export default function Composer({
     const element = inputRef.current;
     if (!element) return;
     element.style.height = "auto";
-    element.style.height = `${Math.min(200, Math.max(58, element.scrollHeight))}px`;
+    element.style.height = `${Math.min(200, Math.max(64, element.scrollHeight))}px`;
   }, [text]);
 
   useEffect(() => {
@@ -185,6 +187,22 @@ export default function Composer({
     fileInputRef.current?.click();
   };
 
+  const hasFiles = (event: DragEvent<HTMLDivElement>) =>
+    Array.from(event.dataTransfer.types).includes("Files");
+
+  const enterDrag = (event: DragEvent<HTMLDivElement>) => {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    dragDepthRef.current += 1;
+    setDragging(true);
+  };
+
+  const leaveDrag = (event: DragEvent<HTMLDivElement>) => {
+    if (!hasFiles(event)) return;
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) setDragging(false);
+  };
+
   const changeModel = async (value: string) => {
     if (!value) return;
     const separator = value.indexOf("/");
@@ -217,7 +235,29 @@ export default function Composer({
   return (
     <div className="composer">
       <div className="composer-inner">
-        <div className="composer-box">
+        <div
+          className={`composer-box${dragging ? " is-dragging" : ""}`}
+          onDragEnter={enterDrag}
+          onDragLeave={leaveDrag}
+          onDragOver={(event) => {
+            if (!hasFiles(event)) return;
+            event.preventDefault();
+            event.dataTransfer.dropEffect = "copy";
+          }}
+          onDrop={(event) => {
+            if (!hasFiles(event)) return;
+            event.preventDefault();
+            dragDepthRef.current = 0;
+            setDragging(false);
+            addFiles(Array.from(event.dataTransfer.files));
+          }}
+        >
+          {dragging ? (
+            <div className="composer-drop" aria-hidden="true">
+              <Icon name="paperclip" size={18} />
+              <span>松开以添加附件</span>
+            </div>
+          ) : null}
           {pending.length > 0 ? (
             <div className="composer-attachments" aria-label="待发送的附件">
               {pending.map((item) => (
@@ -259,7 +299,7 @@ export default function Composer({
             ref={inputRef}
             value={text}
             rows={1}
-            placeholder="描述任务，或粘贴代码…"
+            placeholder="描述目标，或粘贴代码…"
             aria-label="消息输入框"
             onChange={(event) => setText(event.target.value)}
             onPaste={(event) => {
@@ -372,7 +412,7 @@ export default function Composer({
                 <kbd>⇧⏎</kbd> 换行
               </span>
               <span className="composer-safety">
-                ✻ 工具以当前用户权限执行（无沙盒）
+                <BrandMark size={12} /> 工具以当前用户权限执行（无沙盒）
               </span>
             </div>
             {busy ? (

@@ -2,7 +2,7 @@ import { memo, useEffect, useMemo, useRef } from "react";
 
 import Composer, { type ComposerInjection } from "../components/Composer";
 import ContextBar from "../components/ContextBar";
-import Icon from "../components/Icon";
+import Icon, { BrandMark } from "../components/Icon";
 import MessageItem from "../components/MessageItem";
 import SessionSetup from "../components/SessionSetup";
 import SlotItems from "../components/SlotItems";
@@ -43,6 +43,13 @@ const suggestions = [
     text: "介绍一下你有哪些工具和技能",
   },
 ];
+
+function greetingFor(hour: number): string {
+  if (hour < 5) return "夜深了";
+  if (hour < 12) return "上午好";
+  if (hour < 18) return "下午好";
+  return "晚上好";
+}
 
 function ChatView({
   agent,
@@ -148,6 +155,7 @@ function ChatView({
 
   const showReasoning = agent.config?.ui.show_reasoning ?? true;
   const environment = agent.session?.environment;
+  const greeting = greetingFor(new Date().getHours());
 
   return (
     <section
@@ -185,24 +193,23 @@ function ChatView({
               </span>
             ) : null}
             <SlotItems slot="chat_header" plugins={plugins} navigate={navigate} />
+            <ContextBar
+              context={agent.session?.context ?? null}
+              unavailable={
+                agent.session
+                  ? agent.session.model.error ?? "当前模型不可用"
+                  : "正在加载会话"
+              }
+              busy={sessionBusy}
+              statsOpen={agent.statsOpen}
+              onToggleStats={() => agent.setStatsOpen(!agent.statsOpen)}
+              onCompact={() => {
+                agent.compact().catch(() => undefined);
+              }}
+            />
           </div>
         </header>
       ) : null}
-
-      <ContextBar
-        context={agent.session?.context ?? null}
-        unavailable={
-          agent.session
-            ? agent.session.model.error ?? "当前模型不可用"
-            : "正在加载会话"
-        }
-        busy={sessionBusy}
-        statsOpen={agent.statsOpen}
-        onToggleStats={() => agent.setStatsOpen(!agent.statsOpen)}
-        onCompact={() => {
-          agent.compact().catch(() => undefined);
-        }}
-      />
 
       {agent.session && agent.session.compactions.length > 0 ? (
         <div className="compaction-banner">
@@ -243,7 +250,7 @@ function ChatView({
           {!hasConversation && !sessionBusy && embedded ? (
             <div className="reader-chat-empty">
               <span className="reader-chat-empty-mark" aria-hidden="true">
-                ✻
+                <BrandMark size={18} />
               </span>
               <h3>从论文里带一段过来</h3>
               <p>
@@ -255,17 +262,26 @@ function ChatView({
 
           {!hasConversation && !sessionBusy && !embedded ? (
             <div className="empty-state">
-              <div className="empty-mark" aria-hidden="true">
-                ✻
+              <div className="empty-head">
+                <div className="empty-mark" aria-hidden="true">
+                  <BrandMark size={21} />
+                </div>
+                <div className="empty-intro">
+                  <span className="empty-eyebrow">本地智能工作台</span>
+                  <h2>{greeting}，想做点什么？</h2>
+                </div>
               </div>
-              <h2>今天想做点什么？</h2>
-              <p>
-                MinAgent 可以执行命令、读写文件，并加载技能、插件与 MCP
-                工具。描述目标，剩下的交给 Agent。
+              <p className="empty-lede">
+                MinAgent 可以执行命令、读写文件，也能调用技能、插件与 MCP
+                工具。描述目标，剩下的交给它。
               </p>
               <SessionSetup agent={agent} proot={proot} navigate={navigate} />
+              <div className="suggestions-head">
+                <span>快速开始</span>
+                <span>点击即发送</span>
+              </div>
               <div className="suggestions">
-                {suggestions.map(({ title, desc, text }) => (
+                {suggestions.map(({ title, desc, text }, index) => (
                   <button
                     key={text}
                     type="button"
@@ -273,13 +289,18 @@ function ChatView({
                     disabled={sessionBusy}
                     onClick={() => agent.send(text).catch(() => undefined)}
                   >
+                    <span className="suggestion-top">
+                      <span className="suggestion-index" aria-hidden="true">
+                        {String(index + 1).padStart(2, "0")}
+                      </span>
+                      <Icon
+                        name="arrow-up"
+                        size={14}
+                        className="suggestion-arrow"
+                      />
+                    </span>
                     <span className="suggestion-title">{title}</span>
                     <span className="suggestion-desc">{desc}</span>
-                    <Icon
-                      name="arrow-up"
-                      size={13}
-                      className="suggestion-arrow"
-                    />
                   </button>
                 ))}
               </div>

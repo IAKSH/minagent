@@ -227,3 +227,37 @@ export default function Icon({
     </svg>
   );
 }
+
+/**
+ * The MinAgent mark: a two-leaf sprout drawn as one continuous stem. It keeps
+ * the "growing agent" idea without relying on a font glyph, so the brand looks
+ * identical across desktop WebViews and Android.
+ */
+export function BrandMark({
+  size = 18,
+  className,
+}: {
+  size?: number;
+  className?: string;
+}) {
+  return (
+    <svg
+      className={className}
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.6}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path d="M12 20.5V9.2" />
+      <path d="M12 14.4C8 14.4 5.2 11.8 5.2 7.7c4 0 6.8 2.6 6.8 6.7Z" />
+      <path d="M12 11.4c0-3.3 2.3-5.7 5.9-5.7 0 3.4-2.3 5.7-5.9 5.7Z" />
+      <path d="M8.3 20.5h7.4" />
+    </svg>
+  );
+}

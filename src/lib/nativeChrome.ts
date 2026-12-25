@@ -13,8 +13,8 @@ declare global {
 }
 
 const FALLBACK_BACKGROUND: Record<"light" | "dark", string> = {
-  light: "#f4f8fd",
-  dark: "#262624",
+  light: "#f4f1e7",
+  dark: "#151915",
 };
 
 type BackHandler = () => boolean;

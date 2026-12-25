@@ -18,7 +18,7 @@
 - 记忆与检索（RAG）：全局聊天记忆、按工作区隔离的文档索引、云端 embedding、自动召回与显式检索工具
 - 思维链（`reasoning_content` / `reasoning` / `<thinking>` 标签）展示
 - 对话渲染：Markdown/GFM + KaTeX 公式，图片/视频/音频内联展示（本机路径经 loopback 媒体服务）
-- 附件上传：输入框选文件/粘贴文件，保存到工作区 `.minagent/uploads/<会话 ID>/`；图片在模型开启 `supports_images` 时作为 `image_url` 输入，其余附件把路径告诉模型
+- 附件上传：输入框选文件/粘贴文件/拖入文件，保存到工作区 `.minagent/uploads/<会话 ID>/`；图片在模型开启 `supports_images` 时作为 `image_url` 输入，其余附件把路径告诉模型
 - 原生插件：`.so`/`.dll`，C ABI v1 + JSON，插件可起线程/子进程，可扩展声明式 UI 或 `ui.js`
 - MCP 客户端：stdio 与 Streamable HTTP，工具自动并入 Agent 工具表
 - 会话级工作区选择（所有平台）与可选 Android PRoot 运行环境（仅 `run_command`；不是沙盒）
@@ -380,9 +380,11 @@ node scripts/version.mjs               # 输出 tag（去前导 v）或 <base>-<
 
 ### 前端 / UI 主题
 
-- 配色、字体、圆角、阴影全部走 `src/styles.css` 的 CSS 变量：`:root` 是日间主题
-  （蓝白 + 钴蓝强调色），`:root[data-theme="dark"]` 是中性深灰夜间主题（蓝色强调）。
-  组件样式只引用变量，不要写死十六进制颜色。
+- 视觉语言是「森林纸感工作台」。配色、字体、圆角、阴影全部走 `src/styles.css` 的
+  CSS 变量：`:root` 是日间主题（暖纸底色 + 深林绿侧栏 + 苔绿强调色），
+  `:root[data-theme="dark"]` 是深色森林主题；`--sidebar-*` 在两套主题下都保持深色
+  「墨面」侧栏。新增组件只引用语义变量，不要写死十六进制颜色；侧栏内组件必须用
+  `--sidebar-*`，不要用面向主区域的 `--text` / `--panel`。
 - 字体只用系统字体栈（`--font-sans` / `--font-serif` / `--font-mono`），不打包字体文件；
   优先使用宽松协议的开源字体（Inter、Source Serif 4、JetBrains Mono、Noto 系列），
   不引入 Anthropic 的 Styrene/Copernicus 等商业字体。
@@ -390,6 +392,10 @@ node scripts/version.mjs               # 输出 tag（去前导 v）或 <base>-<
   偏好存 `localStorage["minagent.theme"]`，未手动选择时跟随系统 `prefers-color-scheme`。
   设置页「外观」与侧边栏底部的 `ThemeToggle` 都是一键切换。
 - 图标统一用 `src/components/Icon.tsx` 的内联 SVG，不要再用 `☰`、`×` 等字符按钮。
+  品牌标记统一用 `Icon.tsx` 的 `BrandMark`（两叶幼苗，纯内联 SVG），侧栏、空会话首屏、
+  消息头像和嵌入式阅读对话共用；不要再退回 `✻` 字符。
+- 侧栏按「工作台 / 扩展 / 偏好」分组，`新会话` 保持在品牌下方的显著入口。会话区支持按标题
+  过滤，切换会话后活动项会滚动到可见范围内；会话多时不要用固定高度把它挤出屏幕。
 - 新增页面只要复用现有 token 就会自动适配两套主题；需要新颜色时先加语义变量。
 - 移动端断点是 `max-width: 900px`：侧栏变为抽屉（有关闭按钮 + 左滑关闭），触控目标放大到
   40px 以上，输入框 16px，工具栏提示隐藏，表格横向滚动。交互调整集中在 `src/styles.css` 的
@@ -398,6 +404,16 @@ node scripts/version.mjs               # 输出 tag（去前导 v）或 <base>-<
   `.menu-btn` 用于展开；状态存 `localStorage["minagent.sidebar-collapsed"]`。900px 以下仍为
   抽屉模式，`App.tsx` 用 `matchMedia` 区分两种模式。
 - Composer 在触屏（`pointer: coarse`）上 Enter 换行、由发送按钮提交；桌面保持 Enter 发送。
+- Composer 可把文件直接拖到输入框上添加附件，和选择文件/粘贴文件共用同一份数量与大小限制；
+  拖动时显示 `.composer-drop` 提示，不要为此另建一套附件状态。
+- 空会话首屏是左对齐的「启动台」：品牌引言、会话设置、三张快捷任务卡。常见 780px 窗口下
+  用 `max-height: 800px` 的紧凑节奏保证内容尽量在一屏内；改这些间距时同时检查 1120×780
+  和 390×844 两个尺寸。
+- 上下文用量不占用内容区顶部：`ContextBar` 是标题栏中的 `context-trigger` 胶囊（环形占用
+  + 百分比），点击展开 `.context-popover`，其中提供估算/精确 prompt、压缩次数与摘要、
+  「压缩上下文」和「查看统计」。非内嵌 `ChatView` 把它放在 `.view-header` 的 `.view-actions`；
+  阅读器 AI 对话框把同一个组件放在 `.ai-dialog-head`。不要再在消息区顶部渲染全宽
+  `.context-bar`，也不要在阅读器头部再加第二个入口。
 - Android 返回键由 `MainActivity` 调 `window.__minagentBack()` 先交给页面：`src/lib/nativeChrome.ts`
   的 `registerBackHandler` 维护处理器栈，App 注册「关抽屉/回聊天页」，Lightbox 注册「关灯箱」；
   都返回 false 时原生层才退出应用。新增可被返回键关闭的浮层时记得注册处理器。

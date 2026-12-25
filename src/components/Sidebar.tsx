@@ -1,6 +1,6 @@
-import { useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
-import Icon from "./Icon";
+import Icon, { BrandMark } from "./Icon";
 import SlotItems from "./SlotItems";
 import ThemeToggle from "./ThemeToggle";
 import { formatTime, truncate } from "../lib/format";
@@ -21,13 +21,26 @@ interface Props {
   onToggleTheme: () => void;
 }
 
-const navItems = [
-  { kind: "reader", label: "阅读", icon: "book" },
-  { kind: "chat", label: "聊天", icon: "chat" },
-  { kind: "skills", label: "技能", icon: "sparkle" },
-  { kind: "plugins", label: "插件", icon: "plug" },
-  { kind: "mcp", label: "MCP", icon: "server" },
-  { kind: "settings", label: "设置", icon: "sliders" },
+const navGroups = [
+  {
+    label: "工作台",
+    items: [
+      { kind: "reader", label: "阅读", icon: "book" },
+      { kind: "chat", label: "聊天", icon: "chat" },
+    ],
+  },
+  {
+    label: "扩展",
+    items: [
+      { kind: "skills", label: "技能", icon: "sparkle" },
+      { kind: "plugins", label: "插件", icon: "plug" },
+      { kind: "mcp", label: "MCP", icon: "server" },
+    ],
+  },
+  {
+    label: "偏好",
+    items: [{ kind: "settings", label: "设置", icon: "sliders" }],
+  },
 ] as const;
 
 export default function Sidebar({
@@ -41,6 +54,14 @@ export default function Sidebar({
   theme,
   onToggleTheme,
 }: Props) {
+  const [query, setQuery] = useState("");
+  const filteredSessions = useMemo(() => {
+    const needle = query.trim().toLocaleLowerCase();
+    if (!needle) return agent.sessions;
+    return agent.sessions.filter((session) =>
+      session.title.toLocaleLowerCase().includes(needle),
+    );
+  }, [agent.sessions, query]);
   const readyPlugins = new Set(
     plugins.plugins
       .filter((plugin) => plugin.status === "ready" && !plugin.disabled)
@@ -68,6 +89,22 @@ export default function Sidebar({
   ];
 
   const touchStartX = useRef<number | null>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+
+  // 新会话/切换会话后，让当前会话保持在列表可见范围内，避免选中项藏在滚动区外。
+  useEffect(() => {
+    const container = scrollRef.current;
+    if (!container) return;
+    const active = container.querySelector<HTMLElement>(".session-item.active");
+    if (!active) return;
+    const containerBox = container.getBoundingClientRect();
+    const activeBox = active.getBoundingClientRect();
+    if (activeBox.top < containerBox.top + 8) {
+      container.scrollTop -= containerBox.top + 8 - activeBox.top;
+    } else if (activeBox.bottom > containerBox.bottom - 8) {
+      container.scrollTop += activeBox.bottom - (containerBox.bottom - 8);
+    }
+  }, [agent.session?.id, filteredSessions.length]);
 
   return (
     <>
@@ -95,11 +132,11 @@ export default function Sidebar({
       >
         <div className="brand">
           <span className="brand-logo" aria-hidden="true">
-            ✻
+            <BrandMark size={19} />
           </span>
           <div className="brand-text">
             <strong>MinAgent</strong>
-            <small>本地 Agent 框架</small>
+            <small>本地智能工作台</small>
           </div>
           <button
             type="button"
@@ -128,32 +165,70 @@ export default function Sidebar({
             navigate({ kind: "chat" });
           }}
         >
-          <Icon name="plus" size={15} />
-          新会话
+          <Icon name="plus" size={16} />
+          <span>新会话</span>
         </button>
 
         <nav className="nav" aria-label="主导航">
-          {navItems.map(({ kind, label, icon }) => (
-            <button
-              key={kind}
-              type="button"
-              className={`nav-item ${view.kind === kind ? "active" : ""}`}
-              aria-current={view.kind === kind ? "page" : undefined}
-              onClick={() => navigate({ kind })}
-            >
-              <Icon name={icon} size={15} />
-              <span>{label}</span>
-            </button>
+          {navGroups.map((group) => (
+            <div className="nav-group" key={group.label}>
+              <div className="nav-label">{group.label}</div>
+              {group.items.map(({ kind, label, icon }) => {
+                const active =
+                  view.kind === kind ||
+                  (kind === "plugins" && view.kind === "plugin");
+                return (
+                  <button
+                    key={kind}
+                    type="button"
+                    className={`nav-item ${active ? "active" : ""}`}
+                    aria-current={active ? "page" : undefined}
+                    onClick={() => navigate({ kind })}
+                  >
+                    <Icon name={icon} size={16} />
+                    <span>{label}</span>
+                  </button>
+                );
+              })}
+            </div>
           ))}
         </nav>
 
-        <div className="sidebar-scroll">
-          <div className="section-title">会话</div>
+        <div className="sidebar-scroll" ref={scrollRef}>
+          <div className="session-head">
+            <span className="section-title">会话</span>
+            <span className="session-count">{agent.sessions.length}</span>
+          </div>
+          <div className="session-search">
+            <Icon name="search" size={14} />
+            <input
+              type="text"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="搜索会话"
+              aria-label="搜索会话"
+              enterKeyHint="search"
+              autoComplete="off"
+              spellCheck={false}
+            />
+            {query ? (
+              <button
+                type="button"
+                className="session-search-clear"
+                aria-label="清空会话搜索"
+                onClick={() => setQuery("")}
+              >
+                <Icon name="close" size={12} />
+              </button>
+            ) : null}
+          </div>
           <div className="session-list">
-            {agent.sessions.length === 0 ? (
-              <div className="empty-hint">暂无会话</div>
+            {filteredSessions.length === 0 ? (
+              <div className="empty-hint">
+                {query ? "没有匹配的会话" : "暂无会话"}
+              </div>
             ) : (
-              agent.sessions.map((session) => {
+              filteredSessions.map((session) => {
                 const running = agent.runningSessionIds.includes(session.id);
                 return (
                   <div
@@ -165,6 +240,7 @@ export default function Sidebar({
                     <button
                       type="button"
                       className="session-main"
+                      title={session.title}
                       onClick={() => {
                         agent.selectSession(session.id).catch(() => undefined);
                         navigate({ kind: "chat" });

@@ -4,7 +4,7 @@ import type { PluginsController } from "../lib/usePlugins";
 import type { Message, View } from "../types";
 import Attachments from "./Attachments";
 import CopyButton from "./CopyButton";
-import Icon from "./Icon";
+import Icon, { BrandMark } from "./Icon";
 import Markdown from "./Markdown";
 import SlotItems from "./SlotItems";
 import ToolCard from "./ToolCard";
@@ -31,7 +31,7 @@ export default function MessageItem({
   navigate,
 }: Props) {
   if (message.role === "system") {
-    return (
+  return (
       <article className="message system" role="note" aria-label="系统消息">
         <div className="system-notice">
           <div className="system-notice-head">
@@ -71,10 +71,10 @@ export default function MessageItem({
   if (message.role === "tool") {
     return null;
   }
-  return (
+    return (
     <article className="message assistant">
       <div className="avatar" aria-hidden="true">
-        ✻
+        <BrandMark size={15} />
       </div>
       <div className="message-body">
         {showReasoning && message.reasoning ? (
