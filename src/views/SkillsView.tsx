@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 
-import Icon from "../components/Icon";
+import Button from "../components/Button";
+import IconButton from "../components/IconButton";
+import ViewHeader from "../components/ViewHeader";
 import { formatNumber, sourceLabel } from "../lib/format";
 import { api, errorMessage } from "../lib/ipc";
 import type { PluginsController } from "../lib/usePlugins";
@@ -129,35 +131,19 @@ export default function SkillsView({ plugins, onOpenSidebar }: Props) {
 
   return (
     <section className="view">
-      <header className="view-header">
-        <button
-          type="button"
-          className="icon-btn menu-btn"
-          aria-label="打开侧边栏"
-          title="打开侧边栏"
-          onClick={onOpenSidebar}
+      <ViewHeader
+        title="技能"
+        subtitle="SKILL.md 渐进披露：目录常驻，正文按需加载"
+        onOpenSidebar={onOpenSidebar}
+      >
+        <Button size="sm" onClick={create}>新建</Button>
+        <Button
+          size="sm"
+          onClick={() => void load().catch(() => undefined)}
         >
-          <Icon name="menu" size={18} />
-        </button>
-        <div className="view-title">
-          <strong>技能</strong>
-          <small>SKILL.md 渐进披露：目录常驻，正文按需加载</small>
-        </div>
-        <div className="view-actions">
-          <button type="button" className="btn btn-sm" onClick={create}>
-            新建
-          </button>
-          <button
-            type="button"
-            className="btn btn-sm"
-            onClick={() => {
-              load().catch(() => undefined);
-            }}
-          >
-            刷新
-          </button>
-        </div>
-      </header>
+          刷新
+        </Button>
+      </ViewHeader>
 
       {error ? <div className="inline-error">{error}</div> : null}
 
@@ -174,9 +160,7 @@ export default function SkillsView({ plugins, onOpenSidebar }: Props) {
                 <button
                   type="button"
                   className="skill-main"
-                  onClick={() => {
-                    select(skill.name).catch(() => undefined);
-                  }}
+                  onClick={() => void select(skill.name).catch(() => undefined)}
                 >
                   <span className="skill-name">{skill.name}</span>
                   <span className="skill-desc">{skill.description}</span>
@@ -194,16 +178,14 @@ export default function SkillsView({ plugins, onOpenSidebar }: Props) {
                   />
                   <span />
                 </label>
-                <button
-                  type="button"
-                  className="icon-btn danger"
+                <IconButton
+                  name="close"
+                  label="删除技能"
                   title="删除"
-                  onClick={() => {
-                    remove(skill.name).catch(() => undefined);
-                  }}
-                >
-                  <Icon name="close" size={14} />
-                </button>
+                  className="danger"
+                  size={14}
+                  onClick={() => void remove(skill.name).catch(() => undefined)}
+                />
               </div>
             ))
           )}
@@ -227,16 +209,13 @@ export default function SkillsView({ plugins, onOpenSidebar }: Props) {
                 <span className="hint">
                   frontmatter 支持 name / description / when_to_use
                 </span>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={() => {
-                    save().catch(() => undefined);
-                  }}
+                <Button
+                  primary
+                  onClick={() => void save().catch(() => undefined)}
                   disabled={saving}
                 >
                   {saving ? "保存中…" : "保存"}
-                </button>
+                </Button>
               </div>
             </>
           ) : (

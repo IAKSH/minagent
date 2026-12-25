@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type DragEvent } from "react";
 
 import { formatBytes } from "../lib/format";
 import Icon, { BrandMark } from "./Icon";
+import IconButton from "./IconButton";
 import type { Config, ModelView, ReasoningEffort } from "../types";
 
 const MAX_FILES = 8;
@@ -282,14 +283,13 @@ export default function Composer({
                   <span className="composer-attachment-size">
                     {formatBytes(item.file.size)}
                   </span>
-                  <button
-                    type="button"
-                    className="icon-btn composer-attachment-remove"
-                    aria-label={`移除 ${item.file.name}`}
+                  <IconButton
+                    name="close"
+                    label={`移除 ${item.file.name}`}
+                    className="composer-attachment-remove"
+                    size={12}
                     onClick={() => removeFile(item.id)}
-                  >
-                    <Icon name="close" size={12} />
-                  </button>
+                  />
                 </div>
               ))}
             </div>
@@ -340,16 +340,15 @@ export default function Composer({
                 addFiles(picked);
               }}
             />
-            <button
-              type="button"
-              className="icon-btn attach-btn"
-              aria-label="添加文件"
+            <IconButton
+              name="paperclip"
+              label="添加文件"
               title="添加文件"
+              className="attach-btn"
+              size={16}
               onClick={pickFiles}
               disabled={busy || submitting}
-            >
-              <Icon name="paperclip" size={16} />
-            </button>
+            />
             <div className="composer-model-controls">
               <select
                 className="composer-select model-select"

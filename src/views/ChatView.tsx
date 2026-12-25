@@ -1,13 +1,16 @@
 import { memo, useEffect, useMemo, useRef } from "react";
 
+import Button from "../components/Button";
 import Composer, { type ComposerInjection } from "../components/Composer";
 import ContextBar from "../components/ContextBar";
 import Icon, { BrandMark } from "../components/Icon";
+import IconButton from "../components/IconButton";
 import MessageItem from "../components/MessageItem";
 import SessionSetup from "../components/SessionSetup";
 import SlotItems from "../components/SlotItems";
 import StatsPanel from "../components/StatsPanel";
 import StreamingBubble from "../components/StreamingBubble";
+import ViewHeader from "../components/ViewHeader";
 import type { AgentController, LiveTool } from "../lib/useAgent";
 import { environmentLabel } from "../lib/environment";
 import type { ProotController } from "../lib/useProot";
@@ -164,19 +167,10 @@ function ChatView({
       }`}
     >
       {!embedded ? (
-        <header className="view-header">
-          <button
-            type="button"
-            className="icon-btn menu-btn"
-            aria-label="打开侧边栏"
-            title="打开侧边栏"
-            onClick={onOpenSidebar}
-          >
-            <Icon name="menu" size={18} />
-          </button>
-          <div className="view-title">
-            <strong>{agent.session?.title ?? "MinAgent"}</strong>
-            <small className="view-subtitle">
+        <ViewHeader
+          title={agent.session?.title ?? "MinAgent"}
+          subtitle={
+            <>
               <Icon name="folder" size={12} />
               <span>{agent.session?.workspace ?? "未选择工作区"}</span>
               {environment?.kind === "proot" ? (
@@ -184,31 +178,31 @@ function ChatView({
                   {environmentLabel(environment, proot.status?.environments)}
                 </span>
               ) : null}
-            </small>
-          </div>
-          <div className="view-actions">
-            {environment?.kind === "proot" ? (
-              <span className="view-env-mobile">
-                {environmentLabel(environment, proot.status?.environments)}
-              </span>
-            ) : null}
-            <SlotItems slot="chat_header" plugins={plugins} navigate={navigate} />
-            <ContextBar
-              context={agent.session?.context ?? null}
-              unavailable={
-                agent.session
-                  ? agent.session.model.error ?? "当前模型不可用"
-                  : "正在加载会话"
-              }
-              busy={sessionBusy}
-              statsOpen={agent.statsOpen}
-              onToggleStats={() => agent.setStatsOpen(!agent.statsOpen)}
-              onCompact={() => {
-                agent.compact().catch(() => undefined);
-              }}
-            />
-          </div>
-        </header>
+            </>
+          }
+          onOpenSidebar={onOpenSidebar}
+        >
+          {environment?.kind === "proot" ? (
+            <span className="view-env-mobile">
+              {environmentLabel(environment, proot.status?.environments)}
+            </span>
+          ) : null}
+          <SlotItems slot="chat_header" plugins={plugins} navigate={navigate} />
+          <ContextBar
+            context={agent.session?.context ?? null}
+            unavailable={
+              agent.session
+                ? agent.session.model.error ?? "当前模型不可用"
+                : "正在加载会话"
+            }
+            busy={sessionBusy}
+            statsOpen={agent.statsOpen}
+            onToggleStats={() => agent.setStatsOpen(!agent.statsOpen)}
+            onCompact={() => {
+              agent.compact().catch(() => undefined);
+            }}
+          />
+        </ViewHeader>
       ) : null}
 
       {agent.session && agent.session.compactions.length > 0 ? (
@@ -343,22 +337,13 @@ function ChatView({
           <Icon name="alert" size={15} />
           <span>{agent.error}</span>
           <div className="error-actions">
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => agent.retry().catch(() => undefined)}
-              disabled={sessionBusy}
-            >
-              重试
-            </button>
-            <button
-              type="button"
-              className="icon-btn"
-              aria-label="关闭错误提示"
+            <Button size="sm" onClick={() => agent.retry().catch(() => undefined)} disabled={sessionBusy}>重试</Button>
+            <IconButton
+              name="close"
+              label="关闭错误提示"
+              size={14}
               onClick={agent.clearError}
-            >
-              <Icon name="close" size={14} />
-            </button>
+            />
           </div>
         </div>
       ) : null}

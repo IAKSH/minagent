@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import Button from "./Button";
 import Icon, { BrandMark } from "./Icon";
+import IconButton from "./IconButton";
 import SlotItems from "./SlotItems";
 import ThemeToggle from "./ThemeToggle";
 import { formatTime, truncate } from "../lib/format";
@@ -138,28 +140,25 @@ export default function Sidebar({
             <strong>MinAgent</strong>
             <small>本地智能工作台</small>
           </div>
-          <button
-            type="button"
-            className="icon-btn sidebar-collapse"
-            aria-label="折叠侧边栏"
+          <IconButton
+            name="panel-left"
+            label="折叠侧边栏"
             title="折叠侧边栏"
+            className="sidebar-collapse"
+            size={16}
             onClick={onCollapse}
-          >
-            <Icon name="panel-left" size={16} />
-          </button>
-          <button
-            type="button"
-            className="icon-btn sidebar-close"
-            aria-label="关闭侧边栏"
+          />
+          <IconButton
+            name="close"
+            label="关闭侧边栏"
+            className="sidebar-close"
+            size={16}
             onClick={onClose}
-          >
-            <Icon name="close" size={16} />
-          </button>
+          />
         </div>
 
-        <button
-          type="button"
-          className="btn btn-primary new-chat"
+        <Button
+          primary className="new-chat"
           onClick={() => {
             agent.newSession().catch(() => undefined);
             navigate({ kind: "chat" });
@@ -167,7 +166,7 @@ export default function Sidebar({
         >
           <Icon name="plus" size={16} />
           <span>新会话</span>
-        </button>
+        </Button>
 
         <nav className="nav" aria-label="主导航">
           {navGroups.map((group) => (
@@ -263,11 +262,11 @@ export default function Sidebar({
                       </span>
                     </button>
                     <div className="session-tools">
-                      <button
-                        type="button"
-                        className="icon-btn"
+                      <IconButton
+                        name="pencil"
+                        label="重命名会话"
                         title="重命名"
-                        aria-label="重命名会话"
+                        size={14}
                         disabled={running}
                         onClick={() => {
                           const title = window.prompt("会话名称", session.title);
@@ -277,23 +276,20 @@ export default function Sidebar({
                               .catch(() => undefined);
                           }
                         }}
-                      >
-                        <Icon name="pencil" size={14} />
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-btn danger"
+                      />
+                      <IconButton
+                        name="trash"
+                        label="删除会话"
                         title="删除"
-                        aria-label="删除会话"
+                        className="danger"
+                        size={14}
                         disabled={running}
                         onClick={() => {
                           if (window.confirm(`删除会话「${session.title}」？`)) {
                             agent.deleteSession(session.id).catch(() => undefined);
                           }
                         }}
-                      >
-                        <Icon name="trash" size={14} />
-                      </button>
+                      />
                     </div>
                   </div>
                 );

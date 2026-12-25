@@ -1,6 +1,7 @@
 import { useState } from "react";
 
-import Icon from "../components/Icon";
+import Button from "../components/Button";
+import ViewHeader from "../components/ViewHeader";
 import type { PluginsController } from "../lib/usePlugins";
 import type { AppInfo, PluginInfo, PluginStatus, View } from "../types";
 
@@ -50,33 +51,19 @@ export default function PluginsView({
 
   return (
     <section className="view">
-      <header className="view-header">
-        <button
-          type="button"
-          className="icon-btn menu-btn"
-          aria-label="打开侧边栏"
-          title="打开侧边栏"
-          onClick={onOpenSidebar}
+      <ViewHeader
+        title="插件"
+        subtitle="原生动态库 + 声明式 UI / 可选 ui.js"
+        onOpenSidebar={onOpenSidebar}
+      >
+        <Button
+          size="sm"
+          disabled={plugins.loading}
+          onClick={() => void plugins.refresh().catch(() => undefined)}
         >
-          <Icon name="menu" size={18} />
-        </button>
-        <div className="view-title">
-          <strong>插件</strong>
-          <small>原生动态库 + 声明式 UI / 可选 ui.js</small>
-        </div>
-        <div className="view-actions">
-          <button
-            type="button"
-            className="btn btn-sm"
-            disabled={plugins.loading}
-            onClick={() => {
-              plugins.refresh().catch(() => undefined);
-            }}
-          >
-            {plugins.loading ? "刷新中…" : "刷新"}
-          </button>
-        </div>
-      </header>
+          {plugins.loading ? "刷新中…" : "刷新"}
+        </Button>
+      </ViewHeader>
 
       <div className="warning-box">
         原生插件是以当前用户权限执行的任意代码，没有沙盒；插件崩溃会导致应用退出。只安装可信来源的
@@ -156,9 +143,8 @@ export default function PluginsView({
                       : ""}
                   </span>
                   {page ? (
-                    <button
-                      type="button"
-                      className="btn btn-sm"
+                    <Button
+                      size="sm"
                       onClick={() =>
                         navigate({
                           kind: "plugin",
@@ -169,7 +155,7 @@ export default function PluginsView({
                       }
                     >
                       打开页面
-                    </button>
+                    </Button>
                   ) : null}
                 </div>
               </article>

@@ -52,7 +52,6 @@
   --danger-soft: #fae6e2;
   --danger-border: #ecc0b9;
   --tool: #306b62;
-  --tool-soft: #deeeea;
 
   /* Blocks */
   --code-bg: #eee9dc;
@@ -79,7 +78,6 @@
 
   /* Sidebar — the dark "ink" side of the workbench */
   --sidebar-bg: #1e3128;
-  --sidebar-bg-soft: #263b30;
   --sidebar-border: rgba(242, 236, 220, 0.1);
   --sidebar-text: #ece8dc;
   --sidebar-muted: #aebbad;
@@ -101,7 +99,6 @@
   --font-mono: "JetBrains Mono", "Cascadia Code", "Noto Sans Mono",
     "Noto Sans Mono CJK SC", "Liberation Mono", ui-monospace, monospace;
 
-  --radius: 12px;
   font-family: var(--font-sans);
   font-size: 14px;
 }
@@ -142,7 +139,6 @@
   --danger-soft: rgba(238, 140, 128, 0.12);
   --danger-border: rgba(238, 140, 128, 0.35);
   --tool: #86c7bb;
-  --tool-soft: rgba(134, 199, 187, 0.12);
 
   --code-bg: #121611;
   --user-bubble: #2c382e;
@@ -166,7 +162,6 @@
   --pdf-page-border: rgba(0, 0, 0, 0.55);
 
   --sidebar-bg: #0c100d;
-  --sidebar-bg-soft: #131813;
   --sidebar-border: rgba(255, 255, 255, 0.08);
   --sidebar-text: #ebe6d9;
   --sidebar-muted: #a6b2a3;
@@ -956,12 +951,6 @@ img {
 .btn-primary:hover:not(:disabled) {
   background: var(--accent-hover);
   border-color: var(--accent-hover);
-}
-
-.btn-danger {
-  background: var(--danger-soft);
-  border-color: var(--danger-border);
-  color: var(--danger);
 }
 
 .btn-sm {
@@ -3148,8 +3137,7 @@ kbd {
 
 .form-field input,
 .form-field textarea,
-.form-field select,
-.login-field input {
+.form-field select {
   border: 1px solid var(--border-strong);
   background: var(--bg);
   color: var(--text);
@@ -3163,8 +3151,7 @@ kbd {
 
 .form-field input:focus,
 .form-field textarea:focus,
-.form-field select:focus,
-.login-field input:focus {
+.form-field select:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--focus);
 }
@@ -4322,13 +4309,6 @@ kbd {
   animation: session-spin 0.85s linear infinite;
 }
 
-.reader-spinner.small {
-  width: 11px;
-  height: 11px;
-  flex-basis: 11px;
-  border-width: 1.5px;
-}
-
 .reader-error {
   position: absolute;
   top: 16px;
@@ -5376,7 +5356,6 @@ kbd {
   .form-field input,
   .form-field textarea,
   .form-field select,
-  .login-field input,
   .skill-editor textarea {
     min-height: 44px;
     padding: 10px 12px;
@@ -5421,9 +5400,6 @@ kbd {
     padding: 18px 8px 24px;
   }
 
-  .empty-state h2 {
-    font-size: 22px;
-  }
 }
 
 @media (max-width: 560px) {

@@ -1,6 +1,6 @@
 import { formatNumber, formatPercent } from "../lib/format";
 import type { ContextStats, SessionStats } from "../types";
-import Icon from "./Icon";
+import IconButton from "./IconButton";
 
 export default function StatsPanel({
   context,
@@ -51,14 +51,11 @@ export default function StatsPanel({
     <aside className="stats-panel">
       <div className="stats-head">
         <strong>上下文统计</strong>
-        <button
-          type="button"
-          className="icon-btn"
-          aria-label="关闭统计"
+        <IconButton
+          name="close"
+          label="关闭统计"
           onClick={onClose}
-        >
-          <Icon name="close" size={15} />
-        </button>
+        />
       </div>
       {!context ? (
         <p className="hint">当前模型不可用，上下文统计暂不可用；历史调用统计仍保留。</p>

@@ -1,6 +1,8 @@
 import { useEffect, useId, useRef, useState } from "react";
 
 import Icon from "./Icon";
+import IconButton from "./IconButton";
+import Button from "./Button";
 import { formatNumber, formatPercent } from "../lib/format";
 import type { ContextStats } from "../types";
 
@@ -37,6 +39,16 @@ export default function ContextBar({
   const summary = context
     ? `上下文用量 ${percentText}，估算 ${formatNumber(context.estimated_tokens)} / ${formatNumber(context.context_window)} tokens`
     : `上下文不可用：${unavailable ?? "尚未选择模型"}`;
+  const facts: Array<[string, string]> = [];
+  if (context?.last_prompt_tokens) {
+    facts.push(["精确 prompt", formatNumber(context.last_prompt_tokens)]);
+  }
+  if (context && context.compactions > 0) {
+    facts.push(
+      ["已压缩", `${context.compactions} 次`],
+      ["摘要", `≈ ${formatNumber(context.summary_tokens)} tokens`],
+    );
+  }
 
   useEffect(() => {
     if (!open) return;
@@ -112,17 +124,16 @@ export default function ContextBar({
                 {context ? percentText : "不可用"}
               </strong>
             </div>
-            <button
-              type="button"
-              className="icon-btn context-popover-close"
-              aria-label="关闭上下文详情"
+            <IconButton
+              name="close"
+              label="关闭上下文详情"
+              className="context-popover-close"
+              size={13}
               onClick={() => {
                 setOpen(false);
                 triggerRef.current?.focus();
               }}
-            >
-              <Icon name="close" size={13} />
-            </button>
+            />
           </div>
           {context ? (
             <>
@@ -150,26 +161,16 @@ export default function ContextBar({
                 </span>
                 <span>阈值 {formatNumber(context.threshold_tokens)}</span>
               </div>
-              <dl className="context-facts">
-                {context.last_prompt_tokens ? (
-                  <div className="context-fact">
-                    <dt>精确 prompt</dt>
-                    <dd>{formatNumber(context.last_prompt_tokens)}</dd>
-                  </div>
-                ) : null}
-                {context.compactions > 0 ? (
-                  <>
-                    <div className="context-fact">
-                      <dt>已压缩</dt>
-                      <dd>{context.compactions} 次</dd>
+              {facts.length > 0 ? (
+                <dl className="context-facts">
+                  {facts.map(([label, value]) => (
+                    <div className="context-fact" key={label}>
+                      <dt>{label}</dt>
+                      <dd>{value}</dd>
                     </div>
-                    <div className="context-fact">
-                      <dt>摘要</dt>
-                      <dd>≈ {formatNumber(context.summary_tokens)} tokens</dd>
-                    </div>
-                  </>
-                ) : null}
-              </dl>
+                  ))}
+                </dl>
+              ) : null}
             </>
           ) : (
             <p className="context-empty">
@@ -177,9 +178,8 @@ export default function ContextBar({
             </p>
           )}
           <div className="context-popover-actions">
-            <button
-              type="button"
-              className="btn btn-sm"
+            <Button
+              size="sm"
               onClick={() => {
                 setOpen(false);
                 onCompact();
@@ -188,10 +188,9 @@ export default function ContextBar({
             >
               <Icon name="minimize" size={13} />
               压缩上下文
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm"
+            </Button>
+            <Button
+              size="sm"
               onClick={() => {
                 setOpen(false);
                 onToggleStats();
@@ -199,7 +198,7 @@ export default function ContextBar({
             >
               <Icon name="sliders" size={13} />
               {statsOpen ? "收起统计" : "查看统计"}
-            </button>
+            </Button>
           </div>
         </div>
       ) : null}

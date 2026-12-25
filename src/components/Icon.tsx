@@ -22,7 +22,6 @@ export type IconName =
   | "check"
   | "copy"
   | "alert"
-  | "terminal"
   | "book"
   | "paperclip"
   | "file"
@@ -122,12 +121,6 @@ const paths: Record<IconName, ReactNode> = {
     <>
       <path d="M12 3 2.8 19h18.4L12 3Z" />
       <path d="M12 9v4M12 16.5h.01" />
-    </>
-  ),
-  terminal: (
-    <>
-      <rect x="3" y="4" width="18" height="16" rx="2" />
-      <path d="m7 9 3 3-3 3M13 15h4" />
     </>
   ),
   book: (

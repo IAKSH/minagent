@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 
+import Button from "./Button";
 import type { AgentController } from "../lib/useAgent";
 import type { ProotController } from "../lib/useProot";
 import { environmentKey } from "../lib/environment";
@@ -112,27 +113,21 @@ export default function SessionSetup({ agent, proot, navigate }: Props) {
               aria-label="会话工作区"
             />
             {!isAndroid ? (
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => {
-                  chooseWorkspace().catch(() => undefined);
-                }}
+              <Button
+                size="sm"
+                onClick={() => void chooseWorkspace().catch(() => undefined)}
                 disabled={saving || blocked}
               >
                 选择目录
-              </button>
+              </Button>
             ) : null}
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => {
-                useDefault().catch(() => undefined);
-              }}
+            <Button
+              size="sm"
+              onClick={() => void useDefault().catch(() => undefined)}
               disabled={saving || blocked || !defaultWorkspace}
             >
               默认
-            </button>
+            </Button>
           </div>
         </label>
 
@@ -171,13 +166,13 @@ export default function SessionSetup({ agent, proot, navigate }: Props) {
           </label>
         ) : null}
 
-        <button
+        <Button
           type="submit"
-          className="btn btn-sm btn-primary setup-apply"
+          primary size="sm" className="setup-apply"
           disabled={saving || blocked || (!dirty && !localError)}
         >
           {saving ? "应用中…" : "应用"}
-        </button>
+        </Button>
       </form>
       {blocked ? (
         <div className="inline-warning">

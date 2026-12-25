@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 
+import Button from "../components/Button";
 import Icon from "../components/Icon";
 import SlotItems from "../components/SlotItems";
+import ViewHeader from "../components/ViewHeader";
 import { api, errorMessage } from "../lib/ipc";
 import type { AgentController } from "../lib/useAgent";
 import { useMemory } from "../lib/useMemory";
@@ -244,46 +246,31 @@ export default function SettingsView({
 
   return (
     <section className="view settings-view">
-      <header className="view-header">
-        <button
-          type="button"
-          className="icon-btn menu-btn"
-          aria-label="打开侧边栏"
-          title="打开侧边栏"
-          onClick={onOpenSidebar}
+      <ViewHeader
+        title="设置"
+        subtitle="Provider、上下文、Agent、联网与工作区"
+        onOpenSidebar={onOpenSidebar}
+      >
+        <Button
+          size="sm"
+          onClick={() => {
+            if (agent.config) {
+              setDraft(clone(agent.config));
+              setExtraBodies(collectExtraBodies(agent.config));
+            }
+          }}
+          disabled={!agent.config}
         >
-          <Icon name="menu" size={18} />
-        </button>
-        <div className="view-title">
-          <strong>设置</strong>
-          <small>Provider、上下文、Agent、联网与工作区</small>
-        </div>
-        <div className="view-actions">
-          <button
-            type="button"
-            className="btn btn-sm"
-            onClick={() => {
-              if (agent.config) {
-                setDraft(clone(agent.config));
-                setExtraBodies(collectExtraBodies(agent.config));
-              }
-            }}
-            disabled={!agent.config}
-          >
-            重置
-          </button>
-          <button
-            type="button"
-            className="btn btn-primary btn-sm"
-            onClick={() => {
-              save().catch(() => undefined);
-            }}
-            disabled={!draft || saving}
-          >
-            {saving ? "保存中…" : "保存"}
-          </button>
-        </div>
-      </header>
+          重置
+        </Button>
+        <Button
+          primary size="sm"
+          onClick={() => void save().catch(() => undefined)}
+          disabled={!draft || saving}
+        >
+          {saving ? "保存中…" : "保存"}
+        </Button>
+      </ViewHeader>
 
       {error ? <div className="inline-error">{error}</div> : null}
       {message ? <div className="inline-success">{message}</div> : null}
@@ -375,9 +362,7 @@ export default function SettingsView({
                       }
                     />
                   </label>
-                  <button
-                    type="button"
-                    className="btn"
+                  <Button
                     onClick={() => {
                       setExtraBodies((previous) => {
                         const next = { ...previous };
@@ -395,7 +380,7 @@ export default function SettingsView({
                     }}
                   >
                     删除 Provider
-                  </button>
+                  </Button>
                 </div>
                 <div className="form-row">
                   <label className="form-field grow">
@@ -429,19 +414,15 @@ export default function SettingsView({
                 <div className="provider-models-head">
                   <span>模型（参数逐模型保存）</span>
                   <div className="provider-model-actions">
-                    <button
-                      type="button"
-                      className="btn btn-sm"
+                    <Button
+                      size="sm"
                       disabled={fetchingProvider === provider.id}
-                      onClick={() => {
-                        fetchModels(provider).catch(() => undefined);
-                      }}
+                      onClick={() => void fetchModels(provider).catch(() => undefined)}
                     >
                       {fetchingProvider === provider.id ? "获取中…" : "获取模型"}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
+                    </Button>
+                    <Button
+                      size="sm"
                       onClick={() => {
                         const model = emptyModel();
                         setExtraBodies((previous) => ({
@@ -454,7 +435,7 @@ export default function SettingsView({
                       }}
                     >
                       添加模型
-                    </button>
+                    </Button>
                   </div>
                 </div>
                 {provider.models.length === 0 ? (
@@ -486,9 +467,8 @@ export default function SettingsView({
                           >
                             {isDefault ? "新会话默认" : "设为新会话默认"}
                           </button>
-                          <button
-                            type="button"
-                            className="btn btn-sm"
+                          <Button
+                            size="sm"
                             onClick={() => {
                               setExtraBodies((previous) => {
                                 const next = { ...previous };
@@ -510,7 +490,7 @@ export default function SettingsView({
                             }}
                           >
                             删除模型
-                          </button>
+                          </Button>
                         </div>
                       </div>
                       <div className="form-row">
@@ -649,9 +629,7 @@ export default function SettingsView({
                 })}
               </div>
             ))}
-            <button
-              type="button"
-              className="btn"
+            <Button
               onClick={() => {
                 const providerId = createId("provider");
                 patch((next) => {
@@ -674,7 +652,7 @@ export default function SettingsView({
               }}
             >
               添加 Provider
-            </button>
+            </Button>
           </section>
 
           <section className="settings-section">
@@ -949,16 +927,12 @@ export default function SettingsView({
                   onChange={(event) => setWebTestQuery(event.target.value)}
                 />
               </label>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => {
-                  testWebSearch().catch(() => undefined);
-                }}
+              <Button
+                onClick={() => void testWebSearch().catch(() => undefined)}
                 disabled={testingWeb || !webTestQuery.trim()}
               >
                 {testingWeb ? "搜索中…" : "测试"}
-              </button>
+              </Button>
             </div>
             {webTestError ? <div className="inline-error">{webTestError}</div> : null}
             {webTestResult ? (
@@ -1179,16 +1153,13 @@ export default function SettingsView({
               </div>
             </details>
             <div className="form-row">
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => {
-                  testMemoryEmbedding().catch(() => undefined);
-                }}
+              <Button
+                size="sm"
+                onClick={() => void testMemoryEmbedding().catch(() => undefined)}
                 disabled={testingMemory}
               >
                 {testingMemory ? "测试中…" : "测试 Embedding"}
-              </button>
+              </Button>
               {memoryTestResult ? <span className="hint">{memoryTestResult}</span> : null}
             </div>
             {memoryTestError ? <div className="inline-error">{memoryTestError}</div> : null}
@@ -1202,9 +1173,8 @@ export default function SettingsView({
                     onChange={(event) => setMemoryWorkspace(event.target.value)}
                   />
                   {info?.platform !== "android" ? (
-                    <button
-                      type="button"
-                      className="btn btn-sm"
+                    <Button
+                      size="sm"
                       onClick={() => {
                         pickDirectory(memoryWorkspace || draft.workspace || info?.workspace)
                           .then((picked) => {
@@ -1214,15 +1184,14 @@ export default function SettingsView({
                       }}
                     >
                       选择目录
-                    </button>
+                    </Button>
                   ) : null}
                 </div>
               </label>
             </div>
             <div className="form-row">
-              <button
-                type="button"
-                className="btn btn-sm"
+              <Button
+                size="sm"
                 disabled={memory.busy}
                 onClick={() => {
                   const workspace = memoryWorkspacePath();
@@ -1230,10 +1199,9 @@ export default function SettingsView({
                 }}
               >
                 索引此工作区
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
+              </Button>
+              <Button
+                size="sm"
                 disabled={memory.busy}
                 onClick={() => {
                   const workspace = memoryWorkspacePath();
@@ -1243,10 +1211,9 @@ export default function SettingsView({
                 }}
               >
                 重建此工作区
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
+              </Button>
+              <Button
+                size="sm"
                 disabled={memory.busy}
                 onClick={() => {
                   if (!window.confirm("确定清除此工作区的文档索引？")) return;
@@ -1257,18 +1224,16 @@ export default function SettingsView({
                 }}
               >
                 清除此工作区索引
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
+              </Button>
+              <Button
+                size="sm"
                 disabled={memory.busy}
                 onClick={() => runMemoryAction(() => memory.rebuild("chat"))}
               >
                 重建聊天记忆
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
+              </Button>
+              <Button
+                size="sm"
                 disabled={memory.busy}
                 onClick={() => {
                   if (!window.confirm("确定清除全部聊天记忆索引？")) return;
@@ -1276,15 +1241,14 @@ export default function SettingsView({
                 }}
               >
                 清除聊天记忆
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
+              </Button>
+              <Button
+                size="sm"
                 disabled={memory.busy}
                 onClick={() => runMemoryAction(() => memory.rebuild("all"))}
               >
                 重建全部索引
-              </button>
+              </Button>
             </div>
             <p className="hint">
               索引操作使用已保存的配置；修改上方配置后请先点击保存。重建聊天记忆会丢失已被会话压缩掉的旧消息索引。
@@ -1325,15 +1289,12 @@ export default function SettingsView({
                   }
                 />
                 {info?.platform !== "android" ? (
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => {
-                      chooseDefaultWorkspace().catch(() => undefined);
-                    }}
+                  <Button
+                    size="sm"
+                    onClick={() => void chooseDefaultWorkspace().catch(() => undefined)}
                   >
                     选择目录
-                  </button>
+                  </Button>
                 ) : null}
               </div>
             </label>
@@ -1383,17 +1344,15 @@ export default function SettingsView({
                       {environment.installed ? (
                         removeCandidate === environment.id ? (
                           <div className="proot-actions">
-                            <button
-                              type="button"
-                              className="btn btn-sm"
+                            <Button
+                              size="sm"
                               disabled={Boolean(proot.busyId) || agent.busy}
                               onClick={() => setRemoveCandidate(null)}
                             >
                               取消
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-primary"
+                            </Button>
+                            <Button
+                              primary size="sm"
                               disabled={Boolean(proot.busyId) || agent.busy}
                               onClick={() => {
                                 setRemoveCandidate(null);
@@ -1401,29 +1360,25 @@ export default function SettingsView({
                               }}
                             >
                               {proot.busyId === environment.id ? "删除中…" : "确认删除"}
-                            </button>
+                            </Button>
                           </div>
                         ) : (
-                          <button
-                            type="button"
-                            className="btn btn-sm"
+                          <Button
+                            size="sm"
                             disabled={Boolean(proot.busyId) || agent.busy}
                             onClick={() => setRemoveCandidate(environment.id)}
                           >
                             删除
-                          </button>
+                          </Button>
                         )
                       ) : (
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-primary"
+                        <Button
+                          primary size="sm"
                           disabled={Boolean(proot.busyId) || agent.busy}
-                          onClick={() => {
-                            proot.install(environment.id).catch(() => undefined);
-                          }}
+                          onClick={() => void proot.install(environment.id).catch(() => undefined)}
                         >
                           {proot.busyId === environment.id ? "安装中…" : "安装"}
-                        </button>
+                        </Button>
                       )}
                     </div>
                   ))}

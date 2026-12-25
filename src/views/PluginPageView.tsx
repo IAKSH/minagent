@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import Icon from "../components/Icon";
+import Button from "../components/Button";
 import Markdown from "../components/Markdown";
+import ViewHeader from "../components/ViewHeader";
 import { prettyJson } from "../lib/ipc";
 import type { JsPage, PluginsController } from "../lib/usePlugins";
 import type {
@@ -92,9 +93,7 @@ function FormWidgetView({
           />
         </label>
       ))}
-      <button type="submit" className="btn btn-primary">
-        {widget.submit.label}
-      </button>
+      <Button type="submit" primary>{widget.submit.label}</Button>
     </form>
   );
 }
@@ -237,9 +236,7 @@ function DeclarativePage({
             />
           ) : null}
           {widget.type === "button" ? (
-            <button
-              type="button"
-              className="btn"
+            <Button
               disabled={running}
               onClick={() => {
                 if (widget.page) {
@@ -255,7 +252,7 @@ function DeclarativePage({
               }}
             >
               {widget.label}
-            </button>
+            </Button>
           ) : null}
           {widget.type === "progress" ? (
             <div className="widget-progress">
@@ -295,30 +292,13 @@ export default function PluginPageView({
 
   return (
     <section className="view">
-      <header className="view-header">
-        <button
-          type="button"
-          className="icon-btn menu-btn"
-          aria-label="打开侧边栏"
-          title="打开侧边栏"
-          onClick={onOpenSidebar}
-        >
-          <Icon name="menu" size={18} />
-        </button>
-        <div className="view-title">
-          <strong>{title}</strong>
-          <small>插件 {view.pluginId}</small>
-        </div>
-        <div className="view-actions">
-          <button
-            type="button"
-            className="btn btn-sm"
-            onClick={() => navigate({ kind: "plugins" })}
-          >
-            插件列表
-          </button>
-        </div>
-      </header>
+      <ViewHeader
+        title={title}
+        subtitle={`插件 ${view.pluginId}`}
+        onOpenSidebar={onOpenSidebar}
+      >
+        <Button size="sm" onClick={() => navigate({ kind: "plugins" })}>插件列表</Button>
+      </ViewHeader>
 
       {declarative ? (
         <DeclarativePage
@@ -333,15 +313,11 @@ export default function PluginPageView({
         <div className="empty-state">
           <h2>页面不可用</h2>
           <p>插件可能尚未加载完成，或页面已被移除。</p>
-          <button
-            type="button"
-            className="btn"
-            onClick={() => {
-              plugins.refresh().catch(() => undefined);
-            }}
+          <Button
+            onClick={() => void plugins.refresh().catch(() => undefined)}
           >
             重新加载
-          </button>
+          </Button>
         </div>
       )}
     </section>

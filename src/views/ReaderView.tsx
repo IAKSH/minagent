@@ -14,8 +14,10 @@ import type {
   PDFDocumentProxy,
 } from "pdfjs-dist";
 
+import Button from "../components/Button";
 import ContextBar from "../components/ContextBar";
 import Icon from "../components/Icon";
+import IconButton from "../components/IconButton";
 import PdfPage from "../components/PdfPage";
 import ChatView from "./ChatView";
 import type { ComposerInjection } from "../components/Composer";
@@ -1773,16 +1775,15 @@ export default function ReaderView({
         >
           <Icon name="search" size={16} />
         </button>
-        <button
-          type="button"
-          className="btn btn-sm reader-open-btn"
+        <Button
+          size="sm" className="reader-open-btn"
           aria-label={pdf ? "打开 PDF" : "选择 PDF"}
           onClick={openFilePicker}
           disabled={opening}
         >
           <Icon name="folder" size={14} />
           <span>{pdf ? "打开" : "选择 PDF"}</span>
-        </button>
+        </Button>
       </header>
 
       <div
@@ -1839,14 +1840,13 @@ export default function ReaderView({
                 搜索正文。选中文字或框选页面，右键就能把内容送进 AI
                 输入框。
               </p>
-              <button
-                type="button"
-                className="btn btn-primary"
+              <Button
+                primary
                 onClick={openFilePicker}
               >
                 <Icon name="file" size={15} />
                 选择 PDF
-              </button>
+              </Button>
               <small>PDF 只在本机渲染，不会自动上传。</small>
             </div>
           ) : null}
@@ -1863,21 +1863,13 @@ export default function ReaderView({
               <Icon name="alert" size={16} />
               <span>{error}</span>
               <div className="reader-error-actions">
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={openFilePicker}
-                >
-                  重新选择
-                </button>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  aria-label="关闭错误提示"
+                <Button size="sm" onClick={openFilePicker}>重新选择</Button>
+                <IconButton
+                  name="close"
+                  label="关闭错误提示"
+                  size={14}
                   onClick={() => setError(null)}
-                >
-                  <Icon name="close" size={14} />
-                </button>
+                />
               </div>
             </div>
           ) : null}
@@ -1942,35 +1934,29 @@ export default function ReaderView({
               <span className="reader-search-count" aria-live="polite">
                 {searchCountLabel}
               </span>
-              <button
-                type="button"
-                className="icon-btn reader-search-nav"
-                aria-label="上一个匹配"
+              <IconButton
+                name="chevron-up"
+                label="上一个匹配"
                 title="上一个 (Shift+Enter)"
                 onClick={() => stepSearchMatch(-1)}
                 disabled={searchMatches.length === 0}
-              >
-                <Icon name="chevron-up" size={15} />
-              </button>
-              <button
-                type="button"
-                className="icon-btn reader-search-nav"
-                aria-label="下一个匹配"
+                className="reader-search-nav"
+              />
+              <IconButton
+                name="chevron-down"
+                label="下一个匹配"
                 title="下一个 (Enter)"
                 onClick={() => stepSearchMatch(1)}
                 disabled={searchMatches.length === 0}
-              >
-                <Icon name="chevron-down" size={15} />
-              </button>
-              <button
-                type="button"
-                className="icon-btn reader-search-close"
-                aria-label="关闭搜索"
+                className="reader-search-nav"
+              />
+              <IconButton
+                name="close"
+                label="关闭搜索"
                 title="关闭 (Esc)"
                 onClick={closeSearch}
-              >
-                <Icon name="close" size={15} />
-              </button>
+                className="reader-search-close"
+              />
             </div>
           </div>
         ) : null}
@@ -2102,27 +2088,21 @@ export default function ReaderView({
               }}
             />
             <div className="ai-dialog-actions">
-              <button
-                type="button"
-                className="icon-btn"
-                aria-label={aiFull ? "恢复悬浮" : "展开为整页"}
+              <IconButton
+                name={aiFull ? "minimize" : "maximize"}
+                label={aiFull ? "恢复悬浮" : "展开为整页"}
                 title={aiFull ? "恢复悬浮" : "展开为整页"}
                 onClick={() => setAiFull((full) => !full)}
-              >
-                <Icon name={aiFull ? "minimize" : "maximize"} size={15} />
-              </button>
-              <button
-                type="button"
-                className="icon-btn"
-                aria-label="关闭 AI 对话"
+              />
+              <IconButton
+                name="close"
+                label="关闭 AI 对话"
                 title="关闭 AI 对话"
                 onClick={() => {
                   setAiOpen(false);
                   setAiFull(false);
                 }}
-              >
-                <Icon name="close" size={15} />
-              </button>
+              />
             </div>
           </header>
           <div className="ai-dialog-body">
@@ -2163,23 +2143,20 @@ export default function ReaderView({
                 <small>工作台</small>
                 <strong>切换会话</strong>
               </div>
-              <button
-                type="button"
-                className="icon-btn"
-                aria-label="关闭会话列表"
+              <IconButton
+                name="close"
+                label="关闭会话列表"
+                size={16}
                 onClick={() => setSessionMenuOpen(false)}
-              >
-                <Icon name="close" size={16} />
-              </button>
+              />
             </div>
-            <button
-              type="button"
-              className="btn btn-primary reader-new-session"
+            <Button
+              primary className="reader-new-session"
               onClick={newSession}
             >
               <Icon name="plus" size={15} />
               新会话
-            </button>
+            </Button>
             <div className="reader-session-list">
               {agent.sessions.length === 0 ? (
                 <div className="empty-hint">暂无会话</div>

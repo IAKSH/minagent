@@ -1,6 +1,7 @@
 import { useState } from "react";
 
-import Icon from "../components/Icon";
+import Button from "../components/Button";
+import ViewHeader from "../components/ViewHeader";
 import { errorMessage } from "../lib/ipc";
 import type { McpController } from "../lib/useMcp";
 import type {
@@ -175,36 +176,22 @@ export default function McpView({ mcp, onOpenSidebar }: Props) {
 
   return (
     <section className="view">
-      <header className="view-header">
-        <button
-          type="button"
-          className="icon-btn menu-btn"
-          aria-label="打开侧边栏"
-          title="打开侧边栏"
-          onClick={onOpenSidebar}
+      <ViewHeader
+        title="MCP"
+        subtitle="Model Context Protocol 服务器（stdio / Streamable HTTP）"
+        onOpenSidebar={onOpenSidebar}
+      >
+        <Button size="sm" onClick={startNew}>添加</Button>
+        <Button
+          size="sm"
+          disabled={mcp.loading}
+          onClick={() => {
+            mcp.reload().catch((error) => setError(errorMessage(error)));
+          }}
         >
-          <Icon name="menu" size={18} />
-        </button>
-        <div className="view-title">
-          <strong>MCP</strong>
-          <small>Model Context Protocol 服务器（stdio / Streamable HTTP）</small>
-        </div>
-        <div className="view-actions">
-          <button type="button" className="btn btn-sm" onClick={startNew}>
-            添加
-          </button>
-          <button
-            type="button"
-            className="btn btn-sm"
-            disabled={mcp.loading}
-            onClick={() => {
-              mcp.reload().catch((error) => setError(errorMessage(error)));
-            }}
-          >
-            {mcp.loading ? "刷新中…" : "重连全部"}
-          </button>
-        </div>
-      </header>
+          {mcp.loading ? "刷新中…" : "重连全部"}
+        </Button>
+      </ViewHeader>
 
       <div className="warning-box">
         stdio 服务器会作为子进程运行，拥有当前用户权限且没有沙盒；只添加可信命令。Android
@@ -360,12 +347,8 @@ export default function McpView({ mcp, onOpenSidebar }: Props) {
               />
               <span>保存后立即启用</span>
             </label>
-            <button type="button" className="btn" onClick={() => setDraft(null)}>
-              取消
-            </button>
-            <button type="button" className="btn btn-primary" onClick={() => save().catch(() => undefined)}>
-              保存
-            </button>
+            <Button onClick={() => setDraft(null)}>取消</Button>
+            <Button primary onClick={() => save().catch(() => undefined)}>保存</Button>
           </div>
         </div>
       ) : null}
@@ -437,17 +420,14 @@ export default function McpView({ mcp, onOpenSidebar }: Props) {
                   {server.status === "ready" ? "已连接" : "未连接"}
                 </span>
                 <div className="plugin-card-actions">
-                  <button type="button" className="btn btn-sm" onClick={() => startEdit(server)}>
-                    编辑
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
+                  <Button size="sm" onClick={() => startEdit(server)}>编辑</Button>
+                  <Button
+                    size="sm"
                     disabled={busyId === server.id}
                     onClick={() => remove(server.id).catch(() => undefined)}
                   >
                     删除
-                  </button>
+                  </Button>
                 </div>
               </div>
             </article>
